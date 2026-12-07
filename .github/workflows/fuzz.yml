@@ -23,7 +23,7 @@ jobs:
 
       # #631 — dated nightly pin instead of the floating @nightly ref
       - name: Install pinned nightly Rust
-        uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # nightly
         with:
           toolchain: ${{ env.FUZZ_NIGHTLY }}
 
