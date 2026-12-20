@@ -46,3 +46,6 @@ Thumbs.db
 
 # spec-golden.sh temp files
 .tmp-spec-*
+
+# lychee link-check cache
+.lycheecache
