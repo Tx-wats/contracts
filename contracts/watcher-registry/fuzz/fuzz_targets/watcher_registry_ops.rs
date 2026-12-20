@@ -13,6 +13,12 @@
 //!    via `propose_admin_action` is accepted.
 //! 6. Addresses that are not registered watchers are never authorized, so any
 //!    scope or info left behind by a removed watcher has no effect.
+//! 7. The guardian, if configured, is a strictly lower-privilege role than
+//!    admin (#774): it need not itself be a member of the admin set, and —
+//!    unlike an admin — it is never authorized to call `unpause`, which
+//!    checks only the admin set (see `WatcherRegistry::unpause`). This
+//!    replaces an earlier, incorrect assertion that assumed the guardian
+//!    must be an admin.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
@@ -26,37 +32,45 @@ use watcher_registry::{AdminAction, WatcherInfo, WatcherRegistry, WatcherRegistr
 
 /// Each variant encodes indices into the shared address pool so the fuzzer
 /// only needs to emit small integers, not full 32-byte addresses.
+///
+/// #773: this enum previously included a `ClearAllWatchers` variant (and a
+/// second, differently-shaped `ClearAllWatchers` variant later in the same
+/// enum — a duplicate-variant-name compile error) calling a
+/// `clear_all_watchers`/`AdminAction::ClearAllWatchers` API that does not
+/// exist anywhere in the contract. The real function is
+/// `clear_watchers_batch(admin, max_count)`, which removes up to
+/// `max_count` watchers from the front of the list (clamped so the count
+/// never drops below `MIN_WATCHERS`) — there is no "kept set" concept.
 #[derive(Arbitrary, Debug)]
 enum Op {
-    RegisterWatcher  { admin_idx: u8, watcher_idx: u8 },
-    RemoveWatcher    { admin_idx: u8, watcher_idx: u8 },
-    ReplaceWatcher   { admin_idx: u8, old_idx: u8, new_idx: u8 },
-    AddAdmin         { caller_idx: u8, new_admin_idx: u8 },
-    RemoveAdmin      { caller_idx: u8, target_idx: u8 },
-    ClearAllWatchers { admin_idx: u8 },
-    RegisterWatchers { admin_idx: u8, watcher_mask: u16 },
-    SetWatcherScope  { admin_idx: u8, watcher_idx: u8, target_mask: u16 },
-    SetWatcherInfo   { admin_idx: u8, watcher_idx: u8, label: Option<u8> },
-    SetTimelockDelay { caller_idx: u8, delay: u16 },
-    ProposeAction    { caller_idx: u8, action: ActionKind, arg_idx: u8, delay: u16 },
-    ExecuteAction    { caller_idx: u8 },
-    CancelAction     { caller_idx: u8 },
-    AdvanceLedger    { ledgers: u8 },
+    RegisterWatcher     { admin_idx: u8, watcher_idx: u8 },
+    RemoveWatcher       { admin_idx: u8, watcher_idx: u8 },
+    ReplaceWatcher      { admin_idx: u8, old_idx: u8, new_idx: u8 },
+    AddAdmin            { caller_idx: u8, new_admin_idx: u8 },
+    RemoveAdmin         { caller_idx: u8, target_idx: u8 },
+    ClearWatchersBatch  { admin_idx: u8, max_count: u8 },
+    RegisterWatchers    { admin_idx: u8, watcher_mask: u16 },
+    SetWatcherScope     { admin_idx: u8, watcher_idx: u8, target_mask: u16 },
+    SetWatcherInfo      { admin_idx: u8, watcher_idx: u8, label: Option<u8> },
+    SetTimelockDelay    { caller_idx: u8, delay: u16 },
+    ProposeAction       { caller_idx: u8, action: ActionKind, arg_idx: u8, delay: u16 },
+    ExecuteAction       { caller_idx: u8 },
+    CancelAction        { caller_idx: u8 },
+    AdvanceLedger       { ledgers: u8 },
+    SetGuardian         { admin_idx: u8, guardian_idx: u8 },
+    Pause               { caller_idx: u8 },
+    Unpause             { caller_idx: u8 },
 }
 
-/// Admin actions the fuzzer may queue. `Upgrade` is excluded because executing
-/// it needs a WASM hash installed on the host.
+/// Admin actions the fuzzer may queue, mirroring `AdminAction` exactly
+/// (#773). `Upgrade` is excluded because executing it needs a WASM hash
+/// installed on the host. The real `AdminAction` has no `ClearAllWatchers`
+/// variant — that was never part of the contract's API.
 #[derive(Arbitrary, Debug)]
 enum ActionKind {
     AddAdmin,
     TransferAdmin,
-    ClearAllWatchers,
     SetTimelockDelay,
-    /// Clear all watchers except a kept set of up to two pooled addresses.
-    ClearAllWatchers { admin_idx: u8, keep_a_idx: u8, keep_b_idx: u8 },
-    SetGuardian      { admin_idx: u8, guardian_idx: u8 },
-    Pause            { caller_idx: u8 },
-    Unpause          { caller_idx: u8 },
 }
 
 // ── Structured fuzz input ─────────────────────────────────────────────────────
@@ -124,8 +138,8 @@ fuzz_target!(|input: FuzzInput| {
             Op::RemoveAdmin { caller_idx, target_idx } =>
                 client.try_remove_admin(&addr(*caller_idx), &addr(*target_idx)),
 
-            Op::ClearAllWatchers { admin_idx } =>
-                client.try_clear_all_watchers(&addr(*admin_idx)),
+            Op::ClearWatchersBatch { admin_idx, max_count } =>
+                client.try_clear_watchers_batch(&addr(*admin_idx), &(*max_count as u32)),
 
             Op::RegisterWatchers { admin_idx, watcher_mask } =>
                 client.try_register_watchers(&addr(*admin_idx), &select(*watcher_mask)),
@@ -154,7 +168,6 @@ fuzz_target!(|input: FuzzInput| {
                 let action = match action {
                     ActionKind::AddAdmin => AdminAction::AddAdmin(addr(*arg_idx)),
                     ActionKind::TransferAdmin => AdminAction::TransferAdmin(addr(*arg_idx)),
-                    ActionKind::ClearAllWatchers => AdminAction::ClearAllWatchers,
                     ActionKind::SetTimelockDelay => AdminAction::SetTimelockDelay(*delay as u32),
                 };
                 client
@@ -174,19 +187,11 @@ fuzz_target!(|input: FuzzInput| {
                 // the bump threshold, so the entry cannot expire mid-advance.
                 client.bump_instance_ttl();
                 env.ledger().with_mut(|li| li.sequence_number += *ledgers as u32);
-                Ok(())
-            }
-            Op::ClearAllWatchers { admin_idx, keep_a_idx, keep_b_idx } => {
-                // Build the kept set from the pool; duplicates collapse naturally
-                // because the contract treats the kept set as a set.
-                let mut keep: Vec<Address> = Vec::new();
-                keep.push(addr(*keep_a_idx));
-                keep.push(addr(*keep_b_idx));
-                client.try_clear_all_watchers(&addr(*admin_idx), &keep)
+                Ok(Ok(()))
             }
 
             Op::SetGuardian { admin_idx, guardian_idx } =>
-                client.try_set_guardian(&addr(*admin_idx), &addr(*guardian_idx)),
+                client.try_set_guardian(&addr(*admin_idx), &Some(addr(*guardian_idx))),
 
             Op::Pause { caller_idx } =>
                 client.try_pause(&addr(*caller_idx)),
@@ -264,12 +269,30 @@ fuzz_target!(|input: FuzzInput| {
             assert!(
                 !client.is_watcher_authorized_for(w, &pool[0]),
                 "unregistered address is still authorized"
-        // 5. The guardian, if set, must be a member of the admin set.
-        if let Some(guardian) = client.get_guardian() {
-            assert!(
-                admin_vec.contains(&guardian),
-                "guardian is not a member of the admin set"
             );
+        }
+
+        // 7. Guardian is a strictly lower-privilege role than admin (#774).
+        // `get_guardian` returns `Result<Address, ContractError>`
+        // (`Err(GuardianNotSet)` when unconfigured), not an `Option`.
+        if let Ok(guardian) = client.get_guardian() {
+            // The guardian need not itself be an admin — that is the whole
+            // point of the role (see `WatcherRegistry::set_guardian`'s doc
+            // comment), so no assertion is made either way about
+            // `admin_vec.contains(&guardian)`.
+            //
+            // What *is* a real, traceable invariant: `unpause` checks only
+            // `assert_admin` (no guardian path at all), and that check runs
+            // before the paused-state check, so a non-admin guardian must
+            // never be able to successfully unpause the contract, whether
+            // or not it is currently paused. The call is side-effect-free
+            // on failure since the auth check runs before any mutation.
+            if !admin_vec.contains(&guardian) {
+                assert!(
+                    !matches!(client.try_unpause(&guardian), Ok(Ok(_))),
+                    "non-admin guardian was able to call unpause"
+                );
+            }
         }
     }
 });

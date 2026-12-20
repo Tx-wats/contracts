@@ -19,6 +19,66 @@ import { networks as generatedNetworks } from "../dist/index.js";
 // ── Re-export everything from the generated bindings ─────────────────────────
 export * from "../dist/index.js";
 
+// ── Pagination iterator ───────────────────────────────────────────────────────
+
+/** A single field of `AlertConfig` the iterator relies on; the rest pass through untyped. */
+export interface AlertConfigLike {
+  owner: string;
+  [key: string]: unknown;
+}
+
+/** Minimal structural type for the generated client's pagination methods used by `iterateAlertsByOwner`. */
+export interface AlertPaginationClient<T = AlertConfigLike> {
+  get_alerts_by_owner_paginated(args: {
+    querier: string;
+    owner: string;
+    offset: number;
+    limit: number;
+  }): Promise<T[]>;
+  get_non_removed_alert_count(args: { owner: string }): Promise<number>;
+}
+
+/**
+ * Async-iterate every non-removed alert owned by `owner`, fetching
+ * `pageSize` at a time via `get_alerts_by_owner_paginated` (#772).
+ *
+ * Unlike `iterateWatchers` above, a page here genuinely can be shorter than
+ * `pageSize` without being the last page: `configs_paginated` (the helper
+ * behind `get_alerts_by_owner_paginated`) silently skips an index slot
+ * whose `AlertConfig` entry has expired out of persistent storage, so
+ * "page shorter than `pageSize`" is not a safe stop condition. `owner`'s
+ * `OwnerIndex` entry, however, is kept in *exact* sync with
+ * `get_non_removed_alert_count` — every push/remove updates both together
+ * (see `AlertRegistry::push_owner_index` / `remove_from_owner_index`) — so
+ * that count, not page length, is what this iterator stops on.
+ *
+ * There is no equivalent exact total available for the contract-scoped
+ * getters (`get_contract_alerts_paginated` / `get_active_contract_alerts_paginated`):
+ * the contract only exposes *active*-filtered or owner-scoped counts for
+ * those, not a raw per-contract index length, so an iterator over those
+ * would have no reliable stop condition and is intentionally not provided
+ * here rather than guessed at.
+ */
+export async function* iterateAlertsByOwner<T = AlertConfigLike>(
+  client: AlertPaginationClient<T>,
+  querier: string,
+  owner: string,
+  pageSize = 50,
+): AsyncGenerator<T, void, void> {
+  const total = await client.get_non_removed_alert_count({ owner });
+  for (let offset = 0; offset < total; offset += pageSize) {
+    const page = await client.get_alerts_by_owner_paginated({
+      querier,
+      owner,
+      offset,
+      limit: pageSize,
+    });
+    for (const alert of page) {
+      yield alert;
+    }
+  }
+}
+
 // ── Network address map ───────────────────────────────────────────────────────
 // DEPLOYMENTS.md is the source of truth. The testnet contract ID comes from the
 // generated bindings, which were built from the address resolved out of it.

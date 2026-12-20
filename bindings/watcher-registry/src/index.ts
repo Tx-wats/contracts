@@ -123,6 +123,41 @@ export function setTimelockDelay(
   });
 }
 
+// ── Pagination iterator ───────────────────────────────────────────────────────
+
+/** Minimal structural type for the generated client's pagination methods. */
+export interface WatcherPaginationClient {
+  get_watchers_paginated(args: { offset: number; limit: number }): Promise<string[]>;
+  get_watcher_count(): Promise<number>;
+}
+
+/**
+ * Async-iterate every registered watcher address, fetching `pageSize` at a
+ * time via `get_watchers_paginated` (#772).
+ *
+ * Unlike the alert-registry's paginated getters, `get_watchers_paginated`
+ * slices the underlying `Vec<Address>` directly with no filtering, and
+ * `get_watcher_count` is kept in exact sync with that `Vec`'s length (see
+ * the `watcher_registry_ops` fuzz harness' invariant 1) — so there is no
+ * "skipped entries" case here. This still stops on `offset >= total` rather
+ * than on a page shorter than `pageSize`, both because that is the
+ * condition the contract actually documents and to stay consistent with
+ * the alert-registry iterator below, where short pages genuinely can occur
+ * mid-list.
+ */
+export async function* iterateWatchers(
+  client: WatcherPaginationClient,
+  pageSize = 50,
+): AsyncGenerator<string, void, void> {
+  const total = await client.get_watcher_count();
+  for (let offset = 0; offset < total; offset += pageSize) {
+    const page = await client.get_watchers_paginated({ offset, limit: pageSize });
+    for (const watcher of page) {
+      yield watcher;
+    }
+  }
+}
+
 // ── Network address map ───────────────────────────────────────────────────────
 // Keyed by Stellar network name. DEPLOYMENTS.md is the source of truth: update
 // it after each deployment. The CI publish-bindings job re-reads DEPLOYMENTS.md
