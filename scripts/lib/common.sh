@@ -8,6 +8,18 @@ ALL_CONTRACTS=(alert-registry watcher-registry)
 
 WASM_DIR="target/wasm32-unknown-unknown/release"
 
+# Watcher addresses are Stellar account addresses (G + 55 base-32 characters),
+# not contract IDs (C...). Validating here keeps a malformed entry from being
+# registered in WatcherRegistry by deploy.sh (#792).
+WATCHER_ADDRESS_RE='^G[A-Z2-7]{55}$'
+
+require_watcher_address() {
+  if [[ ! "$1" =~ $WATCHER_ADDRESS_RE ]]; then
+    echo "Error: invalid watcher address '$1' (expected a Stellar account address: G followed by 55 base-32 characters)" >&2
+    exit 1
+  fi
+}
+
 # Parse the flags common to the scripts, setting NETWORK, CONTRACT and
 # CONTRACT_ID. NETWORK defaults to $NETWORK or testnet. Exits on unknown flags.
 parse_args() {
@@ -25,7 +37,11 @@ parse_args() {
       --contract-id) CONTRACT_ID="${2:?--contract-id needs a value}"; shift 2 ;;
       --no-gating)   NO_GATING=true;                                  shift 1 ;;
       --yes|-y)      ASSUME_YES=true;                                 shift 1 ;;
-      --watcher)     WATCHERS+=("${2:?--watcher needs a value}");      shift 2 ;;
+      --watcher)
+        local watcher="${2:?--watcher needs a value}"
+        require_watcher_address "$watcher"
+        WATCHERS+=("$watcher")
+        shift 2 ;;
       *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
   done
