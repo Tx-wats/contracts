@@ -1,8 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 // The watcher-registry has a hand-maintained src/index.ts that re-exports
 // from the generated bindings and adds a networks config map.
 import { Client, networks } from "../src/index.js";
+import {
+  setGuardian,
+  proposeAdminAction,
+  setTimelockDelay,
+} from "../src/index.js";
 
 describe("WatcherRegistry bindings", () => {
   const testnetConfig = {
@@ -114,5 +119,56 @@ describe("WatcherRegistry bindings", () => {
     // clear_all_watchers could only ever succeed on an empty registry, so it
     // was removed in favour of explicit remove_watcher calls.
     expect(client.clear_all_watchers).toBeUndefined();
+  });
+
+  describe("governance helpers (issue #764)", () => {
+    // These mock the generated client's shape directly rather than going
+    // through a real `Client` instance, since the generated client isn't
+    // produced in this checkout. They exist to pin down the *argument
+    // names* sent over the wire, which is exactly what #764 found wrong:
+    // `setGuardian` dropped the admin, `proposeAdminAction` sent `proposer`
+    // instead of `caller`, and `setTimelockDelay` sent a `bigint` under the
+    // wrong key instead of the contract's `delay_ledgers: u32`.
+
+    function mockGenerated() {
+      return {
+        setGuardian: vi.fn().mockResolvedValue(undefined),
+        getGuardian: vi.fn().mockResolvedValue(null),
+        pause: vi.fn().mockResolvedValue(undefined),
+        unpause: vi.fn().mockResolvedValue(undefined),
+        proposeAdminAction: vi.fn().mockResolvedValue(undefined),
+        setTimelockDelay: vi.fn().mockResolvedValue(undefined),
+      };
+    }
+
+    it("setGuardian sends the admin address, not just the guardian", async () => {
+      const mock = mockGenerated();
+      await setGuardian(mock as unknown as Client, "GADMIN", "GGUARDIAN");
+      expect(mock.setGuardian).toHaveBeenCalledWith({
+        admin: "GADMIN",
+        guardian: "GGUARDIAN",
+      });
+    });
+
+    it("proposeAdminAction sends `caller`, matching the contract's parameter name", async () => {
+      const mock = mockGenerated();
+      const action = { tag: "SetTimelockDelay", values: [100] };
+      await proposeAdminAction(mock as unknown as Client, "GCALLER", action);
+      expect(mock.proposeAdminAction).toHaveBeenCalledWith({
+        caller: "GCALLER",
+        action,
+      });
+    });
+
+    it("setTimelockDelay sends `delay_ledgers` as a number, not `delay` as a bigint", async () => {
+      const mock = mockGenerated();
+      await setTimelockDelay(mock as unknown as Client, "GCALLER", 50);
+      expect(mock.setTimelockDelay).toHaveBeenCalledWith({
+        caller: "GCALLER",
+        delay_ledgers: 50,
+      });
+      const sentArgs = mock.setTimelockDelay.mock.calls[0][0];
+      expect(typeof sentArgs.delay_ledgers).toBe("number");
+    });
   });
 });

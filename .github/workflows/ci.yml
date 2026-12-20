@@ -192,7 +192,7 @@ jobs:
         run: |
           export CONTRACT_ID=$(python3 scripts/deployment_address.py --network testnet --contract "Alert Registry")
           cd bindings/alert-registry
-          npm install
+          npm ci || npm install
           npm run generate
           npm run build
           npm test
@@ -202,7 +202,7 @@ jobs:
           bash scripts/generate-watcher-bindings.sh \
             target/wasm32-unknown-unknown/release/watcher_registry.wasm
           cd bindings/watcher-registry
-          npm install
+          npm ci || npm install
           npm run build
           npm test
 
@@ -252,6 +252,9 @@ jobs:
       # Merge-splice leftovers: duplicated doc paragraphs, repeated # Events/# Errors, stacked #[deprecated]
       - name: Check doc comments for merge leftovers
         run: python3 scripts/check_doc_comments.py
+      # Issue #765 — Watcher Registry bindings governance notes must match the contract
+      - name: Check watcher-registry bindings governance notes
+        run: python3 scripts/check_bindings_governance_notes.py
 
   # Issue #103, #282 — Code coverage reporting on pinned toolchain with llvm-tools-preview
   coverage:

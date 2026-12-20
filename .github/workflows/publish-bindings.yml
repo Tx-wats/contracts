@@ -171,7 +171,7 @@ jobs:
       # ── Install deps and build ───────────────────────────────────────────────
       - name: Install dependencies
         working-directory: bindings/watcher-registry
-        run: npm install
+        run: npm ci || npm install
 
       - name: Build TypeScript package
         working-directory: bindings/watcher-registry

@@ -20,8 +20,14 @@
  *   - `proposeAdminAction` accepts `SetTimelockDelay` values both above and
  *     below the current delay; the timelock protects the change. The direct
  *     `setTimelockDelay` remains raise-only.
- *   - `clearAllWatchers` has been removed; use `removeWatchers` (or the
- *     timelocked `ClearAllWatchers` action, which now takes a kept set).
+ *   - There is no bulk "removeWatchers" entrypoint. Clearing more than one
+ *     watcher means calling `removeWatcher` once per address, or
+ *     `clearWatchersBatch`, which deauthorizes up to a caller-supplied
+ *     count of watchers in storage order (not a caller-chosen kept set),
+ *     always leaving at least MIN_WATCHERS registered.
+ *   - `AdminAction` has no "ClearAllWatchers" variant. The only timelocked
+ *     actions are `AddAdmin`, `TransferAdmin`, `SetTimelockDelay` and
+ *     `Upgrade`.
  *
  * @see https://github.com/Tx-wat/stellar-txwatch-contracts
  */
@@ -48,33 +54,49 @@ export * from "./watcher_registry.js";
 
 import type { Client } from "./watcher_registry.js";
 
-/** Minimal structural type for the generated client's governance methods. */
+/**
+ * Minimal structural type for the generated client's governance methods.
+ *
+ * Argument names/types below are taken directly from the contract's real
+ * entry-point signatures (`set_guardian(admin, guardian)`,
+ * `propose_admin_action(caller, action)`,
+ * `set_timelock_delay(caller, delay_ledgers: u32)`), not from the generated
+ * client's TypeScript — the generated client is only produced at build time
+ * and is not present in this source checkout.
+ */
 export interface GovernanceClient {
-  setGuardian(args: { guardian: string | null }): Promise<unknown>;
+  setGuardian(args: {
+    admin: string;
+    guardian: string | null;
+  }): Promise<unknown>;
   getGuardian(): Promise<string | null>;
   pause(args: { caller: string }): Promise<unknown>;
   unpause(args: { caller: string }): Promise<unknown>;
   proposeAdminAction(args: {
-    proposer: string;
+    caller: string;
     action: unknown;
   }): Promise<unknown>;
-  setTimelockDelay(args: { caller: string; delay: bigint }): Promise<unknown>;
+  setTimelockDelay(args: {
+    caller: string;
+    delay_ledgers: number;
+  }): Promise<unknown>;
 }
 
 /**
  * Set (or clear, with `null`) the guardian address. Admin-only.
- * Mirrors `set_guardian` in the contract.
+ * Mirrors `set_guardian(admin, guardian)` in the contract.
  */
 export function setGuardian(
   client: Client,
+  admin: string,
   guardian: string | null,
 ): Promise<unknown> {
-  return (client as unknown as GovernanceClient).setGuardian({ guardian });
+  return (client as GovernanceClient).setGuardian({ admin, guardian });
 }
 
 /** Read the current guardian address, if any. Mirrors `get_guardian`. */
 export function getGuardian(client: Client): Promise<string | null> {
-  return (client as unknown as GovernanceClient).getGuardian();
+  return (client as GovernanceClient).getGuardian();
 }
 
 /**
@@ -82,28 +104,31 @@ export function getGuardian(client: Client): Promise<string | null> {
  * Mirrors the guardian-aware `pause` entrypoint.
  */
 export function pause(client: Client, caller: string): Promise<unknown> {
-  return (client as unknown as GovernanceClient).pause({ caller });
+  return (client as GovernanceClient).pause({ caller });
 }
 
 /**
  * Unpause the registry. Admin-only — the guardian cannot unpause.
  */
 export function unpause(client: Client, caller: string): Promise<unknown> {
-  return (client as unknown as GovernanceClient).unpause({ caller });
+  return (client as GovernanceClient).unpause({ caller });
 }
 
 /**
  * Propose a timelocked admin action. `SetTimelockDelay` may raise *or* lower
  * the delay; the timelock protects the change. The direct `setTimelockDelay`
  * below remains raise-only.
+ *
+ * Mirrors `propose_admin_action(caller, action)` in the contract — the
+ * contract's parameter is named `caller`, not `proposer`.
  */
 export function proposeAdminAction(
   client: Client,
-  proposer: string,
+  caller: string,
   action: unknown,
 ): Promise<unknown> {
-  return (client as unknown as GovernanceClient).proposeAdminAction({
-    proposer,
+  return (client as GovernanceClient).proposeAdminAction({
+    caller,
     action,
   });
 }
@@ -111,15 +136,19 @@ export function proposeAdminAction(
 /**
  * Directly set the timelock delay. Raise-only: lowering the delay must go
  * through `proposeAdminAction` with a `SetTimelockDelay` action.
+ *
+ * Mirrors `set_timelock_delay(caller, delay_ledgers: u32)` in the contract —
+ * the contract's delay parameter is a `u32` ledger count (`delay_ledgers`),
+ * not a `bigint`.
  */
 export function setTimelockDelay(
   client: Client,
   caller: string,
-  delay: bigint,
+  delayLedgers: number,
 ): Promise<unknown> {
-  return (client as unknown as GovernanceClient).setTimelockDelay({
+  return (client as GovernanceClient).setTimelockDelay({
     caller,
-    delay,
+    delay_ledgers: delayLedgers,
   });
 }
 
