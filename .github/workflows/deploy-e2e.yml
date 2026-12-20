@@ -98,7 +98,14 @@ jobs:
           echo "admin=$ADMIN_ADDR"
           # fund the deployer account from the local friendbot
           curl -s "http://localhost:8000/friendbot?addr=${ADMIN_ADDR}" > /dev/null
+          # Issue #794 — dedicated watcher identity so the deployer/admin
+          # address is never the sole registered watcher.
+          stellar keys generate watcher-node --network local
+          WATCHER_ADDR=$(stellar keys address watcher-node)
+          echo "watcher=$WATCHER_ADDR"
 
+      # Issue #794 — single gated deploy, captured to the log that
+      # deployment_outputs.py parses in the next step.
       - name: Run deploy.sh against local quickstart
         env:
           NETWORK: local
@@ -109,8 +116,8 @@ jobs:
           IDENTITY: deployer
         run: |
           set -o pipefail
-          bash scripts/deploy.sh --watcher "$(stellar keys address deployer)"
-          bash scripts/deploy.sh | tee "$RUNNER_TEMP/deploy.log"
+          WATCHER_ADDR="$(stellar keys address watcher-node)"
+          bash scripts/deploy.sh --watcher "$WATCHER_ADDR" | tee "$RUNNER_TEMP/deploy.log"
 
       - name: Capture deployed contract IDs from deploy.sh output
         id: deployed

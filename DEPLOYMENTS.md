@@ -38,9 +38,10 @@ rotation emitting `alert.wh_prop` and `alert.wh_conf`.
 
 ### Testnet Admin Key & Key Holding
 
-The testnet contracts are deployed and administered by the identity configured via `STELLAR_IDENTITY` (defaults to `deployer`) or `ADMIN_ADDRESS`.
-- **Identity & Address:** Initial deployments use the `deployer` address created in the local keystore or provided via `STELLAR_ACCOUNT` / `STELLAR_SECRET_KEY`.
-- **Key Holding & Persistence:** On CI and development workstations, the private key corresponding to the deployer address must be saved in repository secrets (`TESTNET_DEPLOYER_SECRET`) or secure key vaults. `scripts/deploy.sh` will preserve an existing `deployer` key rather than overwriting it, ensuring that administrative rights (such as invoking `scripts/upgrade.sh` or managing watchers) remain accessible across consecutive workflow runs.
+The testnet contracts are deployed and administered by the identity configured via `STELLAR_IDENTITY` (defaults to `deployer`).
+- **Identity & Address:** Initial deployments use the `deployer` address created in the local keystore, or imported from the `TESTNET_DEPLOYER_SECRET` repository secret. When that secret is unset, the deploy workflow generates an ephemeral `deployer` identity for the run and logs that it did so.
+- **Key Holding & Persistence:** On CI and development workstations, the private key corresponding to the deployer address must be saved in repository secrets (`TESTNET_DEPLOYER_SECRET`) or secure key vaults. `scripts/deploy.sh` will preserve an existing `deployer` key rather than overwriting it, ensuring that administrative rights (such as invoking `scripts/upgrade.sh`) remain accessible across consecutive workflow runs.
+- **Watcher roles are separate:** watcher addresses are the off-chain polling/delivery nodes registered in `WatcherRegistry`; they hold no administrative rights. They come from the `TESTNET_WATCHER_ADDRESSES` repository variable (see [docs/deployment-guide.md](docs/deployment-guide.md)), never from the deployer identity, so the admin is not the sole authorized watcher.
 
 ---
 
@@ -66,9 +67,9 @@ The testnet contracts are deployed and administered by the identity configured v
 
 ## How to Update This File
 
-1. Run the deploy script:
+1. Run the deploy script with at least one watcher address (`--watcher` is repeatable, and gating requires at least one entry unless `--no-gating` is passed):
    ```bash
-   bash scripts/deploy.sh
+   bash scripts/deploy.sh --watcher <WATCHER_ADDRESS>
    ```
 2. Copy the contract addresses and WASM hashes printed at the end of the script output.
 3. Replace the corresponding `CXXX...` placeholders and `TODO` hashes in the table above.

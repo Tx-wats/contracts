@@ -83,11 +83,13 @@ stellar keys generate deployer --network testnet
 stellar keys fund deployer --network testnet
 ```
 
-2. Run the deploy script:
+2. Run the deploy script with at least one watcher address (`--watcher` is repeatable, and gating requires at least one entry):
 
 ```bash
-bash scripts/deploy.sh
+bash scripts/deploy.sh --watcher <WATCHER_ADDRESS>
 ```
+
+The deployer/admin identity owns administrative rights and upgrades, while watcher addresses are the off-chain polling/delivery nodes registered in `WatcherRegistry`. Configure watchers independently of the deployer so the admin is never the sole authorized watcher; see [docs/deployment-guide.md](docs/deployment-guide.md).
 
 3. Update `DEPLOYMENTS.md` with the printed contract addresses.
 

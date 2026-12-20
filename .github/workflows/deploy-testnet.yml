@@ -68,12 +68,48 @@ jobs:
             stellar keys generate deployer --network testnet
           fi
 
+      # Issue #794 — Watchers are off-chain delivery nodes, not the
+      # deployer/admin identity. Validate TESTNET_WATCHER_ADDRESSES (entries
+      # may be separated by newlines, commas and/or whitespace) and forward
+      # each entry as a separate --watcher argument.
+      - name: Resolve watcher addresses
+        id: watchers
+        env:
+          TESTNET_WATCHER_ADDRESSES: ${{ vars.TESTNET_WATCHER_ADDRESSES }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TESTNET_WATCHER_ADDRESSES" ]; then
+            echo "ERROR: no watcher configured. Set the TESTNET_WATCHER_ADDRESSES repository variable to one or more Stellar account addresses (separated by newlines, commas and/or whitespace); scripts/deploy.sh gating requires at least one watcher." >&2
+            exit 1
+          fi
+          VALIDATED=()
+          for entry in $(printf '%s' "$TESTNET_WATCHER_ADDRESSES" | tr ',' ' '); do
+            if [[ ! "$entry" =~ ^G[A-Z2-7]{55}$ ]]; then
+              echo "ERROR: invalid watcher address '$entry' (expected a Stellar account address: G followed by 55 base-32 characters)" >&2
+              exit 1
+            fi
+            VALIDATED+=("$entry")
+          done
+          echo "Validated ${#VALIDATED[@]} watcher address(es): ${VALIDATED[*]}"
+          {
+            echo "count=${#VALIDATED[@]}"
+            echo "watchers=${VALIDATED[*]}"
+          } >> "$GITHUB_OUTPUT"
+
+      # Issue #794 — register the configured watcher nodes instead of the
+      # deployer/admin address.
       - name: Deploy contracts
         id: deploy
         env:
           STELLAR_IDENTITY: deployer
+          TESTNET_WATCHER_LIST: ${{ steps.watchers.outputs.watchers }}
         run: |
-          OUTPUT=$(bash scripts/deploy.sh --watcher "$(stellar keys address deployer)" 2>&1)
+          set -euo pipefail
+          WATCHER_ARGS=()
+          for entry in $TESTNET_WATCHER_LIST; do
+            WATCHER_ARGS+=(--watcher "$entry")
+          done
+          OUTPUT=$(bash scripts/deploy.sh "${WATCHER_ARGS[@]}" 2>&1)
           echo "$OUTPUT"
           python3 scripts/deployment_outputs.py <<< "$OUTPUT" >> "$GITHUB_OUTPUT"
 
