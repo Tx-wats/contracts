@@ -53,20 +53,25 @@ jobs:
           stellar --version
 
       # Issue #288 — Import persistent testnet deployer key if configured
+      # Issue #793 — Always provision the identity before it is referenced:
+      # a missing secret must produce an ephemeral identity, not an empty
+      # watcher argument later in the deploy step.
       - name: Provision Testnet Deployer Key
         env:
           TESTNET_DEPLOYER_SECRET: ${{ secrets.TESTNET_DEPLOYER_SECRET }}
         run: |
           if [ -n "$TESTNET_DEPLOYER_SECRET" ]; then
             echo "Importing persistent testnet deployer key from secret..."
-            stellar keys add deployer --secret-key <<< "$TESTNET_DEPLOYER_SECRET" || true
+            stellar keys add deployer --secret-key <<< "$TESTNET_DEPLOYER_SECRET"
+          else
+            echo "TESTNET_DEPLOYER_SECRET is not set; generating an ephemeral deployer identity for this run..."
+            stellar keys generate deployer --network testnet
           fi
 
       - name: Deploy contracts
         id: deploy
         env:
           STELLAR_IDENTITY: deployer
-        run: bash scripts/deploy.sh --watcher "$(stellar keys address deployer)"
         run: |
           OUTPUT=$(bash scripts/deploy.sh --watcher "$(stellar keys address deployer)" 2>&1)
           echo "$OUTPUT"
