@@ -274,15 +274,19 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: Generate code coverage
-        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+      - name: Collect code coverage
+        run: cargo llvm-cov --workspace --locked --no-report
+
+      - name: Generate lcov report
+        run: cargo llvm-cov report --lcov --output-path lcov.info
 
       # Per-crate line-coverage floors (threshold not yet calibrated; see docs/testing.md)
+      # Reported from the single collection above, not a re-run of the suite (#782).
       - name: Enforce alert-registry coverage floor
-        run: cargo llvm-cov -p alert-registry --locked --fail-under-lines 60
+        run: cargo llvm-cov report --package alert-registry --fail-under-lines 60
 
       - name: Enforce watcher-registry coverage floor
-        run: cargo llvm-cov -p watcher-registry --locked --fail-under-lines 60
+        run: cargo llvm-cov report --package watcher-registry --fail-under-lines 60
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
