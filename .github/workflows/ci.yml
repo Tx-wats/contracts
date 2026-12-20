@@ -150,6 +150,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Issue #768 — catch a bindings package drifting out of step with the
+      # contract crate it binds before it ships (as watcher-registry did:
+      # 0.1.0 published against a 0.2.0 crate).
+      - name: Check bindings package versions match their contract crates
+        run: bash scripts/check-bindings-version.sh
+
       - name: Resolve pinned toolchain
         id: rust
         run: |

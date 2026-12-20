@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Bumped the package version to `0.2.0` to match the `watcher-registry` contract crate's version, and added a CI check (`scripts/check-bindings-version.sh`) so the two can no longer drift apart silently. (#768)
+
 ### Added
+- `WATCHER_ERROR_CODES` and `decodeError(code)` exported from `src/errors.ts`, mapping the unambiguous `ContractError` discriminants (1-16) to their variant names. Codes 17+ are deliberately omitted: the contract's `ContractError` enum currently assigns value 18 to five different variant names, a pre-existing bug. (#770)
+- `decodeEvent(topics, data)` and per-event typed decoders exported from `src/events.ts`, covering every event the contract emits. (#771)
+- `getNetwork(name)` exported from `src/index.ts`, rejecting the empty `mainnet` contractId/rpcUrl placeholder with a clear error instead of failing deep inside the SDK. (#769)
 - Client method and type definitions for `getWatcherCount()` returning total registered watchers count.
 - Support for `clearAllWatchers({ admin })` to deauthorize all watchers in a single transaction.
 - Support for `replaceWatcher({ admin, old_watcher, new_watcher })` atomic rotation.

@@ -1,6 +1,6 @@
 {
   "name": "@tx-wats/watcher-registry-bindings",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript bindings for the stellar-txwatch WatcherRegistry Soroban contract",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 
 // The watcher-registry has a hand-maintained src/index.ts that re-exports
 // from the generated bindings and adds a networks config map.
-import { Client, networks } from "../src/index.js";
+import { Client, networks, getNetwork } from "../src/index.js";
 
 describe("WatcherRegistry bindings", () => {
   const testnetConfig = {
@@ -114,5 +114,13 @@ describe("WatcherRegistry bindings", () => {
     // clear_all_watchers could only ever succeed on an empty registry, so it
     // was removed in favour of explicit remove_watcher calls.
     expect(client.clear_all_watchers).toBeUndefined();
+  });
+
+  it("getNetwork returns the testnet config", () => {
+    expect(getNetwork("testnet")).toEqual(testnetConfig);
+  });
+
+  it("getNetwork rejects the empty mainnet placeholder", () => {
+    expect(() => getNetwork("mainnet")).toThrow(/not deployed on "mainnet"/);
   });
 });
