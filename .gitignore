@@ -41,6 +41,25 @@ node_modules/
 dist/
 *.tsbuildinfo
 
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Coverage artifacts
+lcov.info
+coverage/
+*.lcov
+
+# Virtualenvs
+.venv/
+venv/
+
+# Merge / leftover artifacts
+*.orig
+*.rej
+*.bak
+
 # OS noise
 Thumbs.db
 

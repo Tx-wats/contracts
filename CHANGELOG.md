@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — CI deployment workflows
+
+- **Mainnet deploys support multiple watchers.** `deploy-mainnet.yml` reads the
+  `MAINNET_WATCHER_ADDRESSES` repository variable (entries may be separated by
+  newlines, commas and/or whitespace), validates each entry as a Stellar account
+  address and forwards it as a repeated `--watcher` argument, and passes
+  `MAINNET_RPC_URL` from secrets; the legacy `MAINNET_WATCHER_ADDRESS` variable
+  still works as a fallback, and `scripts/lib/common.sh` rejects malformed
+  `--watcher` values. (issue #792)
+- **Testnet deploys no longer derive the watcher from the deployer identity.**
+  A missing `TESTNET_DEPLOYER_SECRET` now provisions an ephemeral deployer
+  identity explicitly instead of leaving the watcher argument empty, and the
+  duplicated `run:` keys in the deploy step are gone. (issue #793)
+- **Admin and watcher roles are separate in deploys.** Testnet and e2e deploys
+  register watchers from a dedicated `TESTNET_WATCHER_ADDRESSES` variable or a
+  generated watcher identity rather than the deployer/admin address, and the
+  deployment guide documents both roles. (issue #794)
+- **The main smoke check runs with `--locked`**, matching the dependency graph
+  that PR CI resolves. (issue #795)
+
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
