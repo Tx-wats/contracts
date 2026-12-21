@@ -4,7 +4,7 @@
 # Usage:
 #   ./scripts/keeper.sh instance                          # bump_instance_ttl on both contracts
 #   ./scripts/keeper.sh alerts --ids-file ids.txt [--ttl 535680]
-#   ./scripts/keeper.sh prune --owners-file owners.txt
+#   ./scripts/keeper.sh prune --owners-file owners.txt [--max-passes 100]
 #   ./scripts/keeper.sh prune-contracts --targets-file targets.txt
 #
 # Environment:
@@ -91,12 +91,15 @@ cmd_alerts() {
 
 # Run prune_expired_alerts for each owner address in --owners-file. Each call
 # scans a bounded window of the owner index, so repeat it until
-# get_prune_cursor reports no scan in progress.
+# get_prune_cursor reports no scan in progress, up to --max-passes per owner.
+# A failing owner is reported and skipped so the rest still get pruned; the
+# script exits non-zero at the end if any owner failed.
 cmd_prune() {
-  local owners_file="" owner
+  local owners_file="" max_passes="100" owner failures=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --owners-file) owners_file="${2:?--owners-file needs a value}"; shift 2 ;;
+      --max-passes)  max_passes="${2:?--max-passes needs a value}";   shift 2 ;;
       *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
   done
@@ -110,12 +113,30 @@ cmd_prune() {
     local cursor pass=0
     while :; do
       pass=$((pass + 1))
+      if [[ $pass -gt $max_passes ]]; then
+        echo "==> FAILED prune_expired_alerts $owner: cursor still active after $max_passes passes" >&2
+        failures=$((failures + 1))
+        break
+      fi
       echo "==> prune_expired_alerts: $owner (pass $pass)"
-      invoke "$ALERT_REGISTRY_ID" prune_expired_alerts --owner "$owner"
-      cursor=$(invoke "$ALERT_REGISTRY_ID" get_prune_cursor --owner "$owner" | tr -d '"[:space:]')
+      if ! invoke "$ALERT_REGISTRY_ID" prune_expired_alerts --owner "$owner"; then
+        echo "==> FAILED prune_expired_alerts $owner (pass $pass)" >&2
+        failures=$((failures + 1))
+        break
+      fi
+      if ! cursor=$(invoke "$ALERT_REGISTRY_ID" get_prune_cursor --owner "$owner" | tr -d '"[:space:]'); then
+        echo "==> FAILED get_prune_cursor $owner (pass $pass)" >&2
+        failures=$((failures + 1))
+        break
+      fi
       [[ -z "$cursor" || "$cursor" == "null" ]] && break
     done
   done < "$owners_file"
+
+  if [[ $failures -gt 0 ]]; then
+    echo "Error: $failures owner prune(s) failed" >&2
+    exit 1
+  fi
 }
 
 # Run prune_contract_index for each target contract address in --targets-file,
