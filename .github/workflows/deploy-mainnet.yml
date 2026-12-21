@@ -95,7 +95,12 @@ jobs:
           NETWORK: mainnet
         run: bash scripts/deploy.sh --network mainnet --yes --watcher "${{ vars.MAINNET_WATCHER_ADDRESS }}"
         run: |
-          OUTPUT=$(bash scripts/deploy.sh --network mainnet --yes --watcher "${{ vars.MAINNET_WATCHER_ADDRESS }}" 2>&1)
+          OUTPUT=$(bash scripts/deploy.sh --network mainnet --yes --watcher "${{ vars.MAINNET_WATCHER_ADDRESS }}" \
+            --per-owner-alert-limit "${{ vars.MAINNET_PER_OWNER_ALERT_LIMIT }}" \
+            --per-contract-alert-limit "${{ vars.MAINNET_PER_CONTRACT_ALERT_LIMIT }}" \
+            --global-alert-limit "${{ vars.MAINNET_GLOBAL_ALERT_LIMIT }}" \
+            --guardian "${{ vars.MAINNET_GUARDIAN_ADDRESS }}" \
+            --timelock-delay "${{ vars.MAINNET_TIMELOCK_DELAY_LEDGERS }}" 2>&1)
           echo "$OUTPUT"
           python3 scripts/deployment_outputs.py <<< "$OUTPUT" >> "$GITHUB_OUTPUT"
 
