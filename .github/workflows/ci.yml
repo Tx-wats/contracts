@@ -310,6 +310,8 @@ jobs:
     # stable. RUSTUP_TOOLCHAIN overrides the file for this job only.
     env:
       RUSTUP_TOOLCHAIN: stable
+      # Issue #797 — pinned tool version; bump deliberately.
+      CARGO_AUDIT_VERSION: "0.21.2"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -317,8 +319,17 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
 
+      # Issue #797 — cache the binary per pinned version.
+      - name: Cache cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-${{ env.CARGO_AUDIT_VERSION }}
+
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
 
       - name: Cargo audit
         run: cargo audit
@@ -332,6 +343,8 @@ jobs:
     # from applying to the cargo-deny install and run.
     env:
       RUSTUP_TOOLCHAIN: stable
+      # Issue #797 — pinned tool version; bump deliberately.
+      CARGO_DENY_VERSION: "0.18.4"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -339,8 +352,17 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
 
+      # Issue #797 — cache the binary per pinned version.
+      - name: Cache cargo-deny binary
+        id: cargo-deny-cache
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ runner.os }}-cargo-deny-${{ env.CARGO_DENY_VERSION }}
+
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
 
       - name: Cargo deny
         run: cargo deny check licenses bans sources

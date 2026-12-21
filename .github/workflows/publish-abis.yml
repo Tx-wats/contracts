@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # Issue #797 — pinned tool version; bump deliberately.
+      CARGO_CYCLONEDX_VERSION: "0.5.7"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,8 +63,17 @@ jobs:
             --wasm target/wasm32-unknown-unknown/release/watcher_registry.wasm \
             --output abi/watcher-registry.json
 
+      # Issue #797 — pinned cargo-cyclonedx, binary cached per version.
+      - name: Cache cargo-cyclonedx binary
+        id: cargo-cyclonedx-cache
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        with:
+          path: ~/.cargo/bin/cargo-cyclonedx
+          key: ${{ runner.os }}-cargo-cyclonedx-${{ env.CARGO_CYCLONEDX_VERSION }}
+
       - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx --locked
+        if: steps.cargo-cyclonedx-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION" --locked
 
       - name: Generate CycloneDX SBOM
         run: |
