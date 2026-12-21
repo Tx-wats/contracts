@@ -58,13 +58,14 @@ confirm_mainnet() {
 }
 
 # Print the WASM hash a deployed contract currently runs (needs RPC_URL etc.).
+# `contract info` needs a subcommand in stellar CLI 28; `hash` prints the bare hash.
 deployed_wasm_hash() {
-  stellar contract info \
-    --id "$1" \
+  stellar contract info hash \
+    --contract-id "$1" \
     --network "$NETWORK" \
     --rpc-url "$RPC_URL" \
     --network-passphrase "$NETWORK_PASSPHRASE" \
-    | grep -i "wasm hash" | awk '{print $NF}' | tr -d '"'
+    | tr -d '"[:space:]'
 }
 
 # Exit unless --contract and --contract-id were both given, and --contract

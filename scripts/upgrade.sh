@@ -57,12 +57,7 @@ WASM="$(wasm_path "$CONTRACT")"
 build_contract "$CONTRACT"
 
 echo "==> Fetching current deployed WASM hash..."
-CURRENT_WASM_HASH=$(stellar contract info \
-  --id "$CONTRACT_ID" \
-  --network "$NETWORK" \
-  --rpc-url "$RPC_URL" \
-  --network-passphrase "$NETWORK_PASSPHRASE" 2>/dev/null \
-  | grep -i "wasm hash" | awk '{print $NF}' | tr -d '"' || echo "unknown")
+CURRENT_WASM_HASH=$(deployed_wasm_hash "$CONTRACT_ID")
 
 if [ "$EXECUTE" = true ]; then
   if [ "$CONTRACT" != "watcher-registry" ]; then
