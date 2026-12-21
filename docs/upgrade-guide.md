@@ -60,8 +60,10 @@ stellar contract invoke --id <CONTRACT_ID> --source deployer --network testnet \
   -- upgrade --admin <ADMIN_ADDRESS> --new_wasm_hash "$NEW_WASM_HASH"
 ```
 
-Bump the `Version` value in the contract's `contractmeta!` before building, so
-the deployed metadata identifies which build is live.
+The `Version` in the contract's `contractmeta!` is read from the crate's
+`Cargo.toml` (`env!("CARGO_PKG_VERSION")`), so bump the `version` in
+`Cargo.toml` before building so the deployed metadata identifies which build
+is live.
 
 ## Upgrading a timelocked `WatcherRegistry`
 

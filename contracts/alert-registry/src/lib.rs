@@ -16,7 +16,7 @@ use soroban_sdk::{
 };
 
 contractmeta!(key = "Name", val = "AlertRegistry");
-contractmeta!(key = "Version", val = "0.2.0");
+contractmeta!(key = "Version", val = env!("CARGO_PKG_VERSION"));
 
 // ── Storage keys ────────────────────────────────────────────────────────────
 
