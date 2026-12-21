@@ -46,6 +46,14 @@ require_env() {
   done
 }
 
+# Strip surrounding whitespace, including the CR from CRLF line endings.
+trim() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
 # Extend both registries' instance entries. Each call is a no-op until the
 # remaining TTL drops below INSTANCE_BUMP_THRESHOLD, so run it every 12 hours.
 cmd_instance() {
@@ -60,7 +68,7 @@ cmd_instance() {
 # to --ttl ledgers. Soroban allows one invoke per transaction, so each ID is a
 # separate call; failures are reported and the script exits non-zero at the end.
 cmd_alerts() {
-  local ids_file="" ttl="535680" id failures=0
+  local ids_file="" ttl="535680" line id failures=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ids-file) ids_file="${2:?--ids-file needs a value}"; shift 2 ;;
@@ -71,7 +79,9 @@ cmd_alerts() {
   [[ -n "$ids_file" ]] || { echo "Error: --ids-file required" >&2; exit 1; }
   require_env ALERT_REGISTRY_ID
 
-  while read -r id; do
+  # `|| [[ -n $line ]]` keeps a final line that has no trailing newline.
+  while read -r line || [[ -n "$line" ]]; do
+    id=$(trim "$line")
     if [[ -z "$id" || "$id" == \#* ]]; then
       continue
     fi
@@ -93,7 +103,7 @@ cmd_alerts() {
 # scans a bounded window of the owner index, so repeat it until
 # get_prune_cursor reports no scan in progress.
 cmd_prune() {
-  local owners_file="" owner
+  local owners_file="" line owner
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --owners-file) owners_file="${2:?--owners-file needs a value}"; shift 2 ;;
@@ -103,7 +113,8 @@ cmd_prune() {
   [[ -n "$owners_file" ]] || { echo "Error: --owners-file required" >&2; exit 1; }
   require_env ALERT_REGISTRY_ID
 
-  while read -r owner; do
+  while read -r line || [[ -n "$line" ]]; do
+    owner=$(trim "$line")
     if [[ -z "$owner" || "$owner" == \#* ]]; then
       continue
     fi
@@ -121,7 +132,7 @@ cmd_prune() {
 # Run prune_contract_index for each target contract address in --targets-file,
 # releasing the per-contract quota held by expired alerts.
 cmd_prune_contracts() {
-  local targets_file="" target failures=0
+  local targets_file="" line target failures=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --targets-file) targets_file="${2:?--targets-file needs a value}"; shift 2 ;;
@@ -131,7 +142,8 @@ cmd_prune_contracts() {
   [[ -n "$targets_file" ]] || { echo "Error: --targets-file required" >&2; exit 1; }
   require_env ALERT_REGISTRY_ID
 
-  while read -r target; do
+  while read -r line || [[ -n "$line" ]]; do
+    target=$(trim "$line")
     if [[ -z "$target" || "$target" == \#* ]]; then
       continue
     fi
