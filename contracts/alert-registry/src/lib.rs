@@ -1190,7 +1190,7 @@ impl AlertRegistry {
             .unwrap_or(false)
     }
 
-    /// Set the guardian address (admin only).
+    /// Set (or clear, with `None`) the guardian address (admin only).
     ///
     /// The guardian is a limited-privilege role designed for on-call operators or
     /// monitoring bots that must be able to trip the circuit-breaker quickly,
@@ -1198,8 +1198,18 @@ impl AlertRegistry {
     /// or transfer admin control. The guardian may call [`AlertRegistry::pause`]
     /// but **cannot** call [`AlertRegistry::unpause`] or any other admin function.
     ///
-    /// Calling this again replaces the existing guardian; call
-    /// [`AlertRegistry::clear_guardian`] to remove the guardian entirely.
+    /// Calling this again replaces the existing guardian.
+    ///
+    /// Breaking change: this previously took a required `guardian: Address`,
+    /// with a separate `clear_guardian(admin)` to remove it (kept below as a
+    /// deprecated alias for `set_guardian(admin, None)`). Mirrors
+    /// [`WatcherRegistry`]'s existing `set_guardian(admin, Option<Address>)`
+    /// shape. See `CHANGELOG.md`.
+    ///
+    /// Setting a guardian (`Some`) is blocked while paused, like any other
+    /// admin setter. Clearing one (`None`) is not: unlike most admin setters,
+    /// this must still work during an incident so a compromised guardian key
+    /// can be revoked even while the registry is paused.
     ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
@@ -1207,26 +1217,29 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if `admin` is not the current admin.
-    /// Returns [`ContractError::Paused`] while the contract is paused.
+    /// Returns [`ContractError::Paused`] if `guardian` is `Some` while the contract is paused.
     ///
     /// # Events
     /// Emits `(Symbol("admin"), Symbol("guardian"))` with data
-    /// `(admin: Address, Some(guardian: Address))`.
+    /// `(admin: Address, guardian: Option<Address>)`.
     pub fn set_guardian(
         env: Env,
         admin: Address,
-        guardian: Address,
+        guardian: Option<Address>,
     ) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
-        Self::assert_not_paused(&env)?;
-        env.storage()
-            .instance()
-            .set(&instance_key::GUARDIAN, &guardian);
+        if guardian.is_some() {
+            Self::assert_not_paused(&env)?;
+        }
+        match &guardian {
+            Some(g) => env.storage().instance().set(&instance_key::GUARDIAN, g),
+            None => env.storage().instance().remove(&instance_key::GUARDIAN),
+        }
         Self::extend_instance_ttl(&env);
         env.events().publish(
             (symbol_short!("admin"), symbol_short!("guardian")),
-            (admin, Some(guardian)),
+            (admin, guardian),
         );
         Ok(())
     }
@@ -1242,6 +1255,10 @@ impl AlertRegistry {
     ///
     /// Silently succeeds if no guardian is currently configured.
     ///
+    /// # Deprecated
+    /// Use [`AlertRegistry::set_guardian`]`(admin, None)` instead. Kept as a
+    /// thin forwarding alias so existing callers are not broken immediately.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
     ///
@@ -1252,18 +1269,9 @@ impl AlertRegistry {
     /// # Events
     /// Emits `(Symbol("admin"), Symbol("guardian"))` with data
     /// `(admin: Address, None)`.
+    #[deprecated(note = "use set_guardian(admin, None) instead")]
     pub fn clear_guardian(env: Env, admin: Address) -> Result<(), ContractError> {
-        admin.require_auth();
-        Self::assert_admin(&env, &admin)?;
-        env.storage()
-            .instance()
-            .remove(&instance_key::GUARDIAN);
-        Self::extend_instance_ttl(&env);
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("guardian")),
-            (admin, Option::<Address>::None),
-        );
-        Ok(())
+        Self::set_guardian(env, admin, None)
     }
 
     /// Set a per-owner active alert limit (admin only). A value of `0` means no limit.
@@ -1473,73 +1481,11 @@ impl AlertRegistry {
         env.storage().instance().get(&instance_key::WATCHREG)
     }
 
-    /// Set the guardian address (admin only).
-    ///
-    /// The guardian is an on-call operator or monitoring bot that may trip the
-    /// circuit-breaker with [`AlertRegistry::pause`] but can never
-    /// [`AlertRegistry::unpause`] or perform any other admin action. This lets
-    /// a low-trust key respond to incidents without also holding the power to
-    /// upgrade the contract or change limits.
-    ///
-    /// Calling this again replaces the existing guardian; call
-    /// [`AlertRegistry::clear_guardian`] to remove the guardian entirely.
-    ///
-    /// # Auth
-    /// Requires a valid Stellar auth signature from `admin`.
-    ///
-    /// # Errors
-    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
-    /// Returns [`ContractError::Unauthorized`] if `admin` is not the current admin.
-    ///
-    /// # Events
-    /// Emits `(Symbol("admin"), Symbol("guardian"))` with data
-    /// `(admin: Address, Some(guardian: Address))`.
-    pub fn set_guardian(env: Env, admin: Address, guardian: Address) -> Result<(), ContractError> {
-        admin.require_auth();
-        Self::assert_admin(&env, &admin)?;
-        env.storage()
-            .instance()
-            .set(&instance_key::GUARDIAN, &guardian);
-        Self::extend_instance_ttl(&env);
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("guardian")),
-            (admin, Some(guardian)),
-        );
-        Ok(())
-    }
-
-    /// Return the configured guardian address, or `None` if none is set.
-    pub fn get_guardian(env: Env) -> Option<Address> {
-        env.storage().instance().get(&instance_key::GUARDIAN)
-    }
-
-    /// Remove the guardian address (admin only).
-    ///
-    /// After this call, only the admin may call [`AlertRegistry::pause`].
-    ///
-    /// Silently succeeds if no guardian is currently configured.
-    ///
-    /// # Auth
-    /// Requires a valid Stellar auth signature from `admin`.
-    ///
-    /// # Errors
-    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
-    /// Returns [`ContractError::Unauthorized`] if `admin` is not the current admin.
-    ///
-    /// # Events
-    /// Emits `(Symbol("admin"), Symbol("guardian"))` with data
-    /// `(admin: Address, None)`.
-    pub fn clear_guardian(env: Env, admin: Address) -> Result<(), ContractError> {
-        admin.require_auth();
-        Self::assert_admin(&env, &admin)?;
-        env.storage().instance().remove(&instance_key::GUARDIAN);
-        Self::extend_instance_ttl(&env);
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("guardian")),
-            (admin, Option::<Address>::None),
-        );
-        Ok(())
-    }
+    // `set_guardian` / `get_guardian` / `clear_guardian` were previously
+    // duplicated here (a second, slightly different copy of the trio defined
+    // above, pre-existing and unrelated to #761/#760 — this duplication is
+    // itself why this crate did not compile before this change). Removed;
+    // see the canonical definitions earlier in this impl block.
 
     /// Set (or clear) the optional ledger at which an alert automatically
     /// stops being considered active.

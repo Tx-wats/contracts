@@ -685,7 +685,9 @@ Removes up to `max_count` registered watchers in a single call. Batched fallback
 
 ### `set_guardian`
 
-Sets the low-privilege guardian address. The guardian may `pause` the registry but may **not** `unpause` it, so on-call responders can halt mutations without holding an upgrade-capable admin key. Mirrors `AlertRegistry::set_guardian`.
+Sets (or clears, with `None`) the low-privilege guardian address. The guardian may `pause` the registry but may **not** `unpause` it, so on-call responders can halt mutations without holding an upgrade-capable admin key. Mirrors `AlertRegistry::set_guardian`.
+
+Pre-existing doc fix alongside #760/#761: this table previously described a required `guardian: Address` parameter and a `guardian_set` event topic, neither of which matches the real implementation below — corrected here since it sits directly next to `get_guardian`, which #760 does change.
 
 **Requires auth:** `admin` (must be an existing admin)
 
@@ -694,11 +696,11 @@ Sets the low-privilege guardian address. The guardian may `pause` the registry b
 | Name | Type | Description |
 |---|---|---|
 | `admin` | `Address` | An existing admin authorizing the change |
-| `guardian` | `Address` | Address to designate as guardian |
+| `guardian` | `Option<Address>` | Address to designate as guardian, or `None` to clear it |
 
 **Returns:** `Result<(), ContractError>` — `NotInitialized` / `Unauthorized`.
 
-**Events:** `(Symbol("admin"), Symbol("guardian_set"))` with data `(guardian: Address)`.
+**Events:** `(Symbol("admin"), Symbol("guardian"))` with data `(admin: Address, guardian: Option<Address>)`.
 
 ---
 
@@ -706,11 +708,24 @@ Sets the low-privilege guardian address. The guardian may `pause` the registry b
 
 Returns the current guardian address, if one has been set.
 
+Breaking change (#760): this previously returned `Result<Address, ContractError>`, erroring with `GuardianNotSet` when absent. It now returns `Option<Address>` directly, matching `AlertRegistry::get_guardian`, which already had this shape.
+
 **Parameters:** none
 
 **Returns:** `Option<Address>` — `None` if no guardian is configured.
 
 **Errors:** none (read-only call; never panics on uninitialized storage).
+
+---
+
+### `get_require_different_executor`
+
+Returns whether the two-person execution rule is currently enabled. See
+`propose_admin_action` / `execute_admin_action` below. (#763)
+
+**Parameters:** none
+
+**Returns:** `bool` — `false` (disabled) by default.
 
 ---
 
@@ -1025,6 +1040,8 @@ The contract defines a single error enum ([`lib.rs`](../contracts/watcher-regist
 | `TimelockNotExpired` | `11` | `execute_admin_action` | The queued action's delay has not elapsed yet. |
 | `StringTooLong` | `17` | `set_watcher_info` | A `WatcherInfo` string field exceeds its length cap. |
 | `ScopeTooLong` | `18` | `set_watcher_scope` | The `WatcherScope` vector exceeds `MAX_WATCHER_SCOPE_LEN`. |
+| `SameProposerExecutor` | `21` | `execute_admin_action` | The two-person execution rule is enabled and `caller` is the same admin who proposed the queued action. The action remains queued. (#763) |
+| `RequiresSecondAdmin` | `22` | `propose_admin_action` | Queuing `AdminAction::SetRequireDifferentExecutor(true)` while fewer than two admins exist — it would permanently block execution. (#763) |
 
 See [Error handling: raw vs `try_` calls](#error-handling-raw-vs-try_-calls) for how these surface through the generated SDK client.
 
@@ -1045,6 +1062,28 @@ Callers that need external-account-only or disjoint-role guarantees must enforce
 ## Timelock delay
 
 The timelock delay can be **raised** directly with `set_timelock_delay(admin, delay)`, which is raise-only: it returns `TimelockRequired` for any value below the current delay. To **lower** the delay — including disabling it with `0` — queue `AdminAction::SetTimelockDelay(new_delay)` via `propose_admin_action` and let it mature before `execute_admin_action`. `propose_admin_action` accepts lower and zero delays (subject to `MAX_TIMELOCK_DELAY`); the timelock itself protects the reduction, so a compromised admin cannot silently shorten the delay.
+
+---
+
+## Two-person execution rule (#763)
+
+By default, the timelock delay is the only protection on a queued action: any
+admin — including the one who proposed it — may call `execute_admin_action`
+once the delay has elapsed. Queue `AdminAction::SetRequireDifferentExecutor(true)`
+via `propose_admin_action` to require that `execute_admin_action`'s caller be
+a *different* admin than the proposer for every action executed while the
+rule is enabled; a same-admin attempt returns `SameProposerExecutor` and
+leaves the action queued for another admin to execute. Enabling it while
+fewer than two admins exist is rejected with `RequiresSecondAdmin` — it would
+otherwise brick execution entirely for a sole admin.
+
+Disabling it (`SetRequireDifferentExecutor(false)`) is always allowed,
+regardless of admin count, and is itself exempt from the same-proposer check
+at execute time — a sole remaining admin (e.g. after the admin set shrank
+back from two) can always propose *and* execute turning the rule back off,
+so it can never permanently lock the contract out of its own governance
+flow. The flag itself can only be changed through the timelock, never by a
+direct setter. `get_require_different_executor()` reads the current value.
 
 ---
 
@@ -1098,6 +1137,7 @@ All state is stored in **instance storage**, addressed by the `DataKey` enum plu
 | `DataKey::PendingAdminTransfer` | `(Address, u32)` | `(new_admin, expires_at_ledger)` awaiting `accept_admin_transfer` |
 | `DataKey::TimelockDelay` | `u32` | Timelock delay in ledgers (`0`/absent = disabled) |
 | `DataKey::PendingAction` | `PendingAction` | Queued timelocked admin action |
+| `DataKey::RequireDifferentExecutor` | `bool` | Two-person execution rule flag (#763); absent/`false` = disabled |
 | `DataKey::Paused` | `bool` | Pause flag |
 | `DataKey::Guardian` | `Address` | Optional guardian allowed to `pause` (not `unpause`) |
 | `DataKey::SchemaVersion` | `u32` | Storage schema version (`SCHEMAV`), set by the constructor and advanced by `migrate` |

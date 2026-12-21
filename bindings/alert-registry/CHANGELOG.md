@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — BREAKING
+- **(#761)** `setGuardian({ admin, guardian })` now takes `guardian: string | null` instead of a required `string`, matching `@tx-wats/watcher-registry-bindings`' existing shape. `clearGuardian({ admin })` is deprecated in favor of `setGuardian({ admin, guardian: null })`.
+
 ### Added
 - `renewAlertTtlFor({ caller, config_id, ttl })` and `getPruneCursor({ owner })`; `bumpAlert` and `renewAlertTtlFor` can fail with `InvalidTtl` (error 26). (#372, #373, #374)
 - `pruneExpiredAlerts({ owner })` now examines at most 50 index entries per call and resumes from a cursor; call again while `getPruneCursor` returns a value. (#374)

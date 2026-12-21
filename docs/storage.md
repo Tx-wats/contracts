@@ -101,6 +101,7 @@ Source: `contracts/watcher-registry/src/lib.rs`
 | `DataKey::PendingAdminTransfer` | Instance | `(Address, u32)` (new admin, expiry ledger) | Address proposed by `propose_admin_transfer`, awaiting `accept_admin_transfer`; removed on accept or `cancel_admin_transfer` |
 | `DataKey::TimelockDelay` | Instance | `u32` | Timelock delay in ledgers for sensitive admin actions; absent or `0` means disabled |
 | `DataKey::PendingAction` | Instance | `PendingAction` | The single queued timelocked `AdminAction` with its proposer and `ready_at` ledger; removed on execute or `cancel_admin_action` |
+| `DataKey::RequireDifferentExecutor` | Instance | `bool` | Two-person execution rule flag (#763); absent or `false` means disabled. Changeable only through the timelock via `AdminAction::SetRequireDifferentExecutor` |
 | `DataKey::Paused` | Instance | `bool` | Circuit-breaker flag set by `pause` / `unpause`; absent means not paused. The guardian may call `pause` but never `unpause` |
 | `DataKey::Guardian` | Instance | `Option<Address>` | Optional guardian address set by `set_guardian` (admin only) and read by `get_guardian`. The guardian is a low-privilege on-call role that may call `pause` but never `unpause`; `None` when unset |
 | `DataKey::WatcherInfo(addr: Address)` | Persistent | `WatcherInfo` | Per-watcher metadata (registration ledger, label, etc.). Deleted by `remove_watcher`, `clear_watchers_batch` and `clear_all_watchers`, so a re-registered address starts with fresh metadata |
