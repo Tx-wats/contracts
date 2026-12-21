@@ -64,8 +64,8 @@ v0 — this event has carried the version marker since it was introduced.
 ### `alert.update`
 
 Emitted when an alert's rules are changed via `update_alert`. Note that
-`set_alert_active` emits `alert.active` instead — indexers can subscribe to
-`alert.update` to detect rule changes only, and to `alert.active` to detect
+`set_alert_active` emits `alert.act_set` instead — indexers can subscribe to
+`alert.update` to detect rule changes only, and to `alert.act_set` to detect
 activation toggles without needing to re-fetch the alert.
 Emitted when an alert's rules or active flag are changed via `update_alert`.
 
@@ -92,21 +92,6 @@ the rules are unchanged.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("act_set")` |
-| Data | `(id: u64, owner: Address, active: bool)` |
-
-**Status:** ✅ implemented (`set_alert_active`)
-
----
-
-### `alert.active`
-
-Emitted when an alert's active flag is toggled via `set_alert_active`. The
-rules are unchanged — only the `active` flag flips.
-
-| Field | Value |
-|---|---|
-| Topic 0 | `Symbol("alert")` |
-| Topic 1 | `Symbol("active")` |
 | Data | `(id: u64, owner: Address, active: bool)` |
 
 **Status:** ✅ implemented (`set_alert_active`)
@@ -468,6 +453,22 @@ Emitted when an alert's expiry ledger is set or changed via `set_alert_expiry`.
 > instead of polling `get_alert`.
 
 **Status:** ✅ implemented (`set_alert_expiry`)
+
+---
+
+### `alert.recount`
+
+Emitted when an admin rescans an owner's alerts via `recount_owner_counters`
+and resets that owner's active-alert counter to the recalculated value. Emitted
+once per call, regardless of how many alerts the owner has.
+
+| Field | Value |
+|---|---|
+| Topic 0 | `Symbol("alert")` |
+| Topic 1 | `Symbol("recount")` |
+| Data | `(owner: Address, active_count: u32)` |
+
+**Status:** ✅ implemented (`recount_owner_counters`)
 
 ---
 
