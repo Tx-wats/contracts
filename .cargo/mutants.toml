@@ -3,6 +3,7 @@
 
 examine_globs = [
     "contracts/alert-registry/src/lib.rs",
+    "contracts/alert-registry/src/rule_params.rs",
     "contracts/watcher-registry/src/lib.rs",
 ]
 

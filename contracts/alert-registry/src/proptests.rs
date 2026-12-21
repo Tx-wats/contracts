@@ -723,6 +723,223 @@ fn run_state_machine(actions: Vec<AlertAction>) {
     }
 }
 
+// ── #779/#778: raw counter/index readers and the tag-index model ───────────
+
+/// Read the global live-alert counter ([`crate::instance_key::LIVE`]) directly
+/// out of instance storage, bypassing the public API (there is no public
+/// getter for this counter).
+fn global_live_count_raw(env: &Env, client: &AlertRegistryClient) -> u64 {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .get(&crate::instance_key::LIVE)
+            .unwrap_or(0u64)
+    })
+}
+
+/// Read an owner's live-alert counter ([`crate::DataKey::OwnerLiveCount`])
+/// directly out of persistent storage, bypassing the public API (the public
+/// `get_non_removed_alert_count` is equivalent but this keeps the raw-storage
+/// reads for all three counters symmetric).
+fn owner_live_count_raw(env: &Env, client: &AlertRegistryClient, owner: &Address) -> u32 {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .get(&crate::DataKey::OwnerLiveCount(owner.clone()))
+            .unwrap_or(0u32)
+    })
+}
+
+/// Read a target contract's live-alert counter
+/// ([`crate::DataKey::ContractLiveCount`]) directly out of persistent storage.
+fn contract_live_count_raw(env: &Env, client: &AlertRegistryClient, target: &Address) -> u32 {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .get(&crate::DataKey::ContractLiveCount(target.clone()))
+            .unwrap_or(0u32)
+    })
+}
+
+/// Simulate TTL eviction: the `Alert(id)` record vanishes while every index
+/// and counter entry is left exactly as it was, mirroring
+/// `regression_tests::expire_alert_record`.
+fn expire_alert_record(env: &Env, client: &AlertRegistryClient, id: u64) {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .remove(&crate::DataKey::Alert(id));
+    });
+}
+
+#[derive(Debug, Clone)]
+enum TagAction {
+    Register {
+        owner_idx: usize,
+    },
+    SetTags {
+        alert_selector: usize,
+        tag_mask: u8,
+    },
+    RemoveAlert {
+        alert_selector: usize,
+    },
+    ExpireThenPruneOwner {
+        alert_selector: usize,
+    },
+    TransferAccept {
+        alert_selector: usize,
+    },
+}
+
+fn tag_action_strategy() -> impl Strategy<Value = TagAction> {
+    prop_oneof![
+        3 => (0..2usize).prop_map(|owner_idx| TagAction::Register { owner_idx }),
+        5 => (0..12usize, 0..4u8)
+            .prop_map(|(alert_selector, tag_mask)| TagAction::SetTags { alert_selector, tag_mask }),
+        3 => (0..12usize).prop_map(|alert_selector| TagAction::RemoveAlert { alert_selector }),
+        3 => (0..12usize)
+            .prop_map(|alert_selector| TagAction::ExpireThenPruneOwner { alert_selector }),
+        2 => (0..12usize).prop_map(|alert_selector| TagAction::TransferAccept { alert_selector }),
+    ]
+}
+
+/// Mirrors a live alert's owner and current tag set. Removed from the model
+/// entirely once the alert is removed, pruned away, or transferred (whose
+/// tags are reset to empty and tracked under the new owner).
+#[derive(Debug, Clone)]
+struct TagModelAlert {
+    owner_idx: usize,
+    tags: std::collections::BTreeSet<String>,
+}
+
+/// Two fixed tag names selected by bits 0 and 1 of `tag_mask`.
+fn tags_from_mask(env: &Env, tag_mask: u8) -> (SorobanVec<SorobanString>, std::collections::BTreeSet<String>) {
+    let mut v = SorobanVec::new(env);
+    let mut model = std::collections::BTreeSet::new();
+    if tag_mask & 0b01 != 0 {
+        v.push_back(make_str(env, "prod"));
+        model.insert("prod".to_string());
+    }
+    if tag_mask & 0b10 != 0 {
+        v.push_back(make_str(env, "dev"));
+        model.insert("dev".to_string());
+    }
+    (v, model)
+}
+
+fn run_tag_state_machine(actions: Vec<TagAction>) {
+    let (env, _admin, client) = create_env_and_client();
+    let owners = [Address::generate(&env), Address::generate(&env)];
+    let target = Address::generate(&env);
+
+    let mut model: BTreeMap<u64, TagModelAlert> = BTreeMap::new();
+    let mut next_id: u64 = 0;
+
+    let select_id = |selector: usize, model: &BTreeMap<u64, TagModelAlert>| -> Option<u64> {
+        if model.is_empty() {
+            None
+        } else {
+            let ids: Vec<u64> = model.keys().copied().collect();
+            Some(ids[selector % ids.len()])
+        }
+    };
+
+    for action in actions {
+        match action {
+            TagAction::Register { owner_idx } => {
+                let owner = &owners[owner_idx % 2];
+                let id = client.register_alert(
+                    owner,
+                    &target,
+                    &make_str(&env, "t"),
+                    &make_hash64(&env, 'a'),
+                    &valid_rules(&env, 1),
+                );
+                assert_eq!(id, next_id);
+                model.insert(
+                    id,
+                    TagModelAlert {
+                        owner_idx: owner_idx % 2,
+                        tags: std::collections::BTreeSet::new(),
+                    },
+                );
+                next_id += 1;
+            }
+            TagAction::SetTags { alert_selector, tag_mask } => {
+                if let Some(id) = select_id(alert_selector, &model) {
+                    let entry = model.get(&id).unwrap();
+                    let owner = &owners[entry.owner_idx];
+                    let (tags, tag_model) = tags_from_mask(&env, tag_mask);
+                    client.set_alert_tags(owner, &id, &tags);
+                    model.get_mut(&id).unwrap().tags = tag_model;
+                }
+            }
+            TagAction::RemoveAlert { alert_selector } => {
+                if let Some(id) = select_id(alert_selector, &model) {
+                    let entry = model.get(&id).unwrap();
+                    let owner = &owners[entry.owner_idx];
+                    client.remove_alert(owner, &id);
+                    model.remove(&id);
+                }
+            }
+            TagAction::ExpireThenPruneOwner { alert_selector } => {
+                if let Some(id) = select_id(alert_selector, &model) {
+                    let owner_idx = model.get(&id).unwrap().owner_idx;
+                    expire_alert_record(&env, &client, id);
+                    client.prune_expired_alerts(&owners[owner_idx]);
+                    model.remove(&id);
+                }
+            }
+            TagAction::TransferAccept { alert_selector } => {
+                if let Some(id) = select_id(alert_selector, &model) {
+                    let entry = model.get(&id).unwrap();
+                    let from_owner = &owners[entry.owner_idx];
+                    let to_idx = (entry.owner_idx + 1) % 2;
+                    let to_owner = &owners[to_idx];
+                    client.propose_alert_transfer(from_owner, &id, to_owner);
+                    client.accept_alert_transfer(to_owner, &id);
+                    // The recipient never inherits tags; they are reset (#576).
+                    model.insert(
+                        id,
+                        TagModelAlert {
+                            owner_idx: to_idx,
+                            tags: std::collections::BTreeSet::new(),
+                        },
+                    );
+                }
+            }
+        }
+
+        // ── Invariant: AlertTags and TagIndex agree in both directions ────
+        for (&id, alert) in &model {
+            let on_chain_tags: std::collections::BTreeSet<String> = client
+                .get_alert_tags(&id)
+                .iter()
+                .map(|t| t.to_string())
+                .collect();
+            assert_eq!(
+                on_chain_tags, alert.tags,
+                "AlertTags(id) must match the model's tag set for id {id}"
+            );
+        }
+        for tag_name in ["prod", "dev"] {
+            let tag = make_str(&env, tag_name);
+            let on_chain_ids: std::collections::BTreeSet<u64> =
+                client.get_alert_ids_by_tag(&tag).iter().collect();
+            let expected_ids: std::collections::BTreeSet<u64> = model
+                .iter()
+                .filter(|(_, a)| a.tags.contains(tag_name))
+                .map(|(&id, _)| id)
+                .collect();
+            assert_eq!(
+                on_chain_ids, expected_ids,
+                "TagIndex({tag_name}) must match exactly the live alerts whose model tags contain it"
+            );
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(25))]
 
@@ -918,6 +1135,77 @@ proptest! {
         // The invariant: W_CNT (active alert count) == len(OwnerIndex(owner))
         // This is ensured by the contract maintaining consistency
         assert!(active_count_expected <= 1000);
+    }
+
+    // ── #779: live/active/global counters must stay correct across pruning ──
+
+    #[test]
+    fn proptest_counters_consistent_across_pruning(
+        total in 2u32..10,
+        state_mask in prop::collection::vec(0..3u8, 10),
+    ) {
+        let (env, _admin, client) = create_env_and_client();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let mut ids = Vec::new();
+        for _ in 0..total {
+            ids.push(client.register_alert(
+                &owner,
+                &target,
+                &make_str(&env, "t"),
+                &make_hash64(&env, 'a'),
+                &valid_rules(&env, 1),
+            ));
+        }
+
+        let mut removed_count = 0u32;
+        let mut expired_count = 0u32;
+        for (id, state) in ids.iter().zip(state_mask.iter()) {
+            match state % 3 {
+                1 => {
+                    client.remove_alert(&owner, id);
+                    removed_count += 1;
+                }
+                2 => {
+                    // Simulate TTL eviction: the `Alert(id)` record vanishes but
+                    // every index/counter entry is left exactly as it was,
+                    // mirroring how a real archived-and-expired entry behaves
+                    // until something prunes it.
+                    env.as_contract(&client.address, || {
+                        env.storage().persistent().remove(&crate::DataKey::Alert(*id));
+                    });
+                    expired_count += 1;
+                }
+                _ => {}
+            }
+        }
+
+        // Removal decrements counters immediately; an expired-but-not-yet-pruned
+        // alert must still count as live everywhere.
+        let expected_live_before_prune = total - removed_count;
+        prop_assert_eq!(owner_live_count_raw(&env, &client, &owner), expected_live_before_prune);
+        prop_assert_eq!(contract_live_count_raw(&env, &client, &target), expected_live_before_prune);
+        prop_assert_eq!(global_live_count_raw(&env, &client), u64::from(expected_live_before_prune));
+
+        // A single pass is enough: `total < MAX_PRUNE_PER_CALL` (50).
+        client.prune_expired_alerts(&owner);
+        client.prune_contract_index(&target);
+
+        let expected_live_after_prune = total - removed_count - expired_count;
+        prop_assert_eq!(owner_live_count_raw(&env, &client, &owner), expected_live_after_prune);
+        prop_assert_eq!(contract_live_count_raw(&env, &client, &target), expected_live_after_prune);
+        prop_assert_eq!(global_live_count_raw(&env, &client), u64::from(expected_live_after_prune));
+        prop_assert_eq!(client.get_prune_cursor(&owner), None);
+    }
+
+    // ── #778: `AlertTags` and `TagIndex` must agree in both directions ──────
+
+    #[test]
+    fn proptest_tag_index_consistent_with_alert_tags(
+        actions in prop::collection::vec(tag_action_strategy(), 1..25)
+    ) {
+        run_tag_state_machine(actions);
     }
 
     #[test]

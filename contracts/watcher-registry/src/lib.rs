@@ -1798,12 +1798,18 @@ impl WatcherRegistry {
 
     /// Delete the [`WatcherInfo`] and [`WatcherScope`] entries for `watcher`,
     /// so a re-registered address starts with no metadata and no scope.
+    ///
+    /// Both entries are written to **persistent** storage by
+    /// [`WatcherRegistry::set_watcher_info`]/[`WatcherRegistry::set_watcher_scope`]
+    /// (per their `DataKey` doc comments), so they must be removed from the
+    /// same tier — removing them from instance storage would silently leave
+    /// the persistent entries in place for a re-registered watcher (#777).
     fn delete_watcher_metadata(env: &Env, watcher: &Address) {
         env.storage()
-            .instance()
+            .persistent()
             .remove(&DataKey::WatcherInfo(watcher.clone()));
         env.storage()
-            .instance()
+            .persistent()
             .remove(&DataKey::WatcherScope(watcher.clone()));
     }
 
@@ -1921,9 +1927,15 @@ impl WatcherRegistry {
 
     /// Load the scope set configured for `watcher`, or an empty vec
     /// (unrestricted) if none has been set.
+    ///
+    /// [`WatcherRegistry::set_watcher_scope`] writes to **persistent**
+    /// storage; reading from instance storage here previously made this
+    /// always report "unrestricted" regardless of what was actually set,
+    /// silently defeating [`WatcherRegistry::is_watcher_authorized_for`]'s
+    /// per-contract scoping (#777).
     fn load_watcher_scope(env: &Env, watcher: &Address) -> Vec<Address> {
         env.storage()
-            .instance()
+            .persistent()
             .get(&DataKey::WatcherScope(watcher.clone()))
             .unwrap_or_else(|| vec![env])
     }
@@ -1961,6 +1973,10 @@ impl WatcherRegistry {
 #[cfg(test)]
 #[path = "regression_tests.rs"]
 mod regression_tests;
+
+#[cfg(test)]
+#[path = "storage_tier_tests.rs"]
+mod storage_tier_tests;
 
 #[cfg(test)]
 mod proptests;
