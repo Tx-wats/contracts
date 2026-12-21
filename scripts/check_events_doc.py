@@ -56,6 +56,21 @@ def extract_source_events(file_path: str) -> set:
         cat, act = match.group(1), match.group(2)
         events.add(f"{cat}.{act}")
 
+    # Typed events: `#[contractevent(topics = ["cat", "act"], ...)]` structs in
+    # the sibling `events.rs` module (and, defensively, in lib.rs itself).
+    typed_pattern = re.compile(
+        r'#\[contractevent\s*\(\s*topics\s*=\s*\[\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\]',
+        re.DOTALL,
+    )
+    sources = [prod_code]
+    events_path = os.path.join(os.path.dirname(file_path), "events.rs")
+    if os.path.exists(events_path):
+        with open(events_path, "r", encoding="utf-8") as f:
+            sources.append(f.read())
+    for source in sources:
+        for match in typed_pattern.finditer(source):
+            events.add(f"{match.group(1)}.{match.group(2)}")
+
     return events
 
 
