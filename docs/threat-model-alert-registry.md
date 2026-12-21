@@ -7,7 +7,7 @@ The `AlertRegistry` contract manages on-chain alert subscriptions for monitored 
 The contract supports:
 - **Owner-authenticated alert lifecycle management**: Creation, rule/label updates, status toggling, two-phase webhook hash rotation, TTL renewal, and deletion.
 - **Admin-controlled system parameters**: Initialization, administrative handover, per-owner active alert limits, administrative alert deletion, and configuration of an optional `WatcherRegistry` contract for read access gating.
-- **Optional timelock governance**: A configurable `TimelockDelay` that gates WASM upgrades and admin transfers behind a `propose`/`execute`/`cancel` flow.
+- **Immediate admin-only upgrade and two-step admin handover**: `upgrade` replaces the WASM in a single admin-authorized call with no timelock. Admin transfer is `propose_admin_transfer` followed by `accept_admin_transfer`, with no delay between them.
 - **Read-access queries**: Direct lookup by ID, active status queries, queries by target contract or owner, paginated query variants, and optional cross-contract watcher-gating.
 - **Optional pause-only guardian**: An admin-appointed `guardian` (`set_guardian`) may trip the circuit-breaker with `pause` but can never `unpause` or perform any other admin action. The guardian survives admin handover.
 
@@ -17,7 +17,7 @@ The contract supports:
 
 | Actor | Authority |
 |---|---|
-| **Admin** | Full administrative control: limits, watcher registry, guardian assignment, `pause` / `unpause`, timelocked `upgrade` and admin transfer. Only the admin can `unpause`. |
+| **Admin** | Full administrative control: limits, watcher registry, guardian assignment, `pause` / `unpause`, immediate `upgrade`, and admin transfer (two-step, no delay). Only the admin can `unpause`. |
 | **Guardian** (optional) | May call `pause` only. Cannot `unpause`, upgrade, change limits, rotate the watcher registry, remove or modify alerts, or transfer admin. |
 | **Alert Owner** | Mutates its own alerts only, subject to the pause (see Pending State). |
 
@@ -33,9 +33,9 @@ The contract supports:
 | **Owner & Contract Indices** | The lookup indexes mapping owners to alert IDs (`DataKey::OwnerIndex`) and watched contracts to alert IDs (`DataKey::ContractIndex`). |
 | **Active Status Index** | Fast-path boolean lookup table stored under `DataKey::AlertActive(id)`. |
 | **Monotonic ID Counter** | Global auto-incrementing identifier (`instance_key::NEXT_ID`, instance storage) ensuring unique alert IDs. |
-| **Admin Authority** | Privileged control over global operational limits (`LIMIT`), administrative removal (`remove_alert_by_admin`), admin transfer (`transfer_admin`), watcher registry linking (`WATCHREG`), and the timelock configuration (`TimelockDelay`). |
-| **Contract WASM / Upgrade Authority** | The deployed contract code, replaceable only through the timelocked `upgrade` path when a timelock is configured. |
-| **Pending Timelock Proposals** | Staged `Upgrade` and `TransferAdmin` proposals awaiting execution after the configured delay elapses. |
+| **Admin Authority** | Privileged control over global operational limits (`LIMIT`), administrative removal (`remove_alert_by_admin`), admin transfer (`transfer_admin`, or the two-step `propose_admin_transfer` / `accept_admin_transfer`), and watcher registry linking (`WATCHREG`). |
+| **Contract WASM / Upgrade Authority** | The deployed contract code, replaceable immediately by the admin through `upgrade`. There is no timelock and no second approver. |
+| **Pending Admin Transfer** | The `PendingAdminTransfer` proposal set by `propose_admin_transfer`. It is accepted without delay by the nominated address and expires after `ADMIN_TRANSFER_EXPIRY_LEDGERS`. |
 | **Storage State & TTL** | Persistent storage entries kept alive through automatic write-time renewal, owner-authenticated `renew_alert_ttl`, and permissionless `bump_alert`. |
 
 ---
@@ -48,7 +48,7 @@ The contract supports:
 - **SHA-256 Cryptographic Preimage Resistance**: SHA-256 is computationally infeasible to invert or collide, preventing attackers from forging raw URLs that produce matching hashes or deducing private URLs from on-chain hashes.
 - **WatcherRegistry Trust (when configured)**: If a `WatcherRegistry` address is configured via `set_watcher_registry`, `AlertRegistry` trusts `WatcherRegistryClient::is_watcher_authorized` to accurately report whether a querying address is an authorized watcher node.
 - **Off-Chain Watcher Node Fidelity**: Watcher nodes are assumed to faithfully read on-chain alert configs, match event triggers against registered rule descriptors, and dispatch HTTP notifications only to endpoints whose SHA-256 hash matches the on-chain record.
-- **Ledger Time Progression**: The timelock relies on the ledger timestamp advancing monotonically; the delay is measured against the ledger time recorded at proposal time.
+- **Ledger Sequence Progression**: Pending-proposal expiry (`ADMIN_TRANSFER_EXPIRY_LEDGERS`, `ALERT_TRANSFER_EXPIRY_LEDGERS`, `WEBHOOK_PROPOSAL_EXPIRY_LEDGERS`) is measured in ledger sequence numbers recorded at proposal time, which advance monotonically.
 - **Guardian Key Scope**: The guardian key is trusted only to pause. It is expected to be a low-trust on-call or monitoring key that can be rotated often. A guardian that pauses maliciously is contained by the admin's `unpause`, not prevented from pausing.
 
 ---
@@ -89,21 +89,11 @@ The contract supports:
 - **Safe Permissionless TTL Bumping**: Anyone may call `bump_alert` to extend an alert's TTL up to `MAX_TTL` (~31 days), with values exceeding the cap safely clamped.
 - **Non-Mutating Renewal (`renew_alert_ttl`)**: Owners can renew storage TTL without mutating `updated_at`, preventing false positive triggers in off-chain incremental sync filters (`get_alerts_modified_since`).
 
-### 7. Instant Privileged Takeover (Timelocked Upgrade & Admin Transfer)
-- **Optional `TimelockDelay`**: When a non-zero `TimelockDelay` is configured, both WASM replacement (`upgrade`) and admin handover (`TransferAdmin`) are gated behind a two-step `propose`/`execute` flow. A single admin key can no longer instantly replace the contract code or hand off the admin role.
-- **Propose / Execute / Cancel Flow**:
-  - `propose_*` records a pending proposal (target WASM hash or new admin address) together with the ledger time at which it becomes executable (`proposed_at + TimelockDelay`). Proposing requires admin authorization.
-  - `execute_*` may only be called after the delay has elapsed; calling it early fails with `ContractError::TimelockNotElapsed`. Execution requires admin authorization and applies the staged change.
-  - `cancel_*` allows the admin to discard a pending proposal before execution, clearing the staged state.
-- **Raise-Only Delay Outside the Timelock**: The `TimelockDelay` value itself can only be *raised* through the normal (non-timelocked) admin path. Lowering the delay requires going through the timelock, so a compromised admin key cannot shorten the delay to zero and then instantly execute a pending upgrade or admin transfer. This mirrors the `WatcherRegistry` design.
-- **Timelock Applies While Paused**: The timelock gating is enforced independently of the contract's paused state. Even when the contract is paused, `upgrade` and `TransferAdmin` remain subject to the propose/execute delay — pausing does not provide a shortcut around the timelock, and the timelock does not provide a bypass around the pause.
-- **Audit Trail**: Proposal, execution, and cancellation transitions emit dedicated events so off-chain monitors can observe pending privileged changes during the delay window.
-
 ---
 
 ## What the Contract Does NOT Protect Against
 
-- **Compromised Private Keys**: If an alert owner's private key is compromised, the attacker can alter rules, rotate webhook hashes, or delete alerts. If the admin key is compromised, the attacker can modify limits, reassign the watcher registry, or delete arbitrary alerts. A configured `TimelockDelay` limits — but does not eliminate — the blast radius of a compromised admin key for `upgrade` and `TransferAdmin`: the attacker can still propose malicious changes, and those changes will execute once the delay elapses unless the legitimate admin (or governance) cancels them in time.
+- **Compromised Private Keys**: If an alert owner's private key is compromised, the attacker can alter rules, rotate webhook hashes, or delete alerts. If the admin key is compromised, the attacker can modify limits, reassign the watcher registry, or delete arbitrary alerts. See Residual Risk: Single Admin Key below.
 - **Malicious or Vulnerable External Webhook Servers**: The contract cannot verify whether the server behind a hashed webhook URL is reachable, secure, or responding to HTTP payloads.
 - **Off-Chain Watcher Misbehavior or Collusion**: Once an address is registered as an authorized watcher in `WatcherRegistry`, `AlertRegistry` cannot detect if that watcher fails to dispatch alerts, alters event payloads, or leaks subscription data off-chain.
 - **Mempool Front-Running & Observation**: Proposed webhook hashes, rule updates, and admin transactions are visible in the public mempool before transaction inclusion.
@@ -111,7 +101,13 @@ The contract supports:
 - **Guardian Key Compromise (Pause Only)**: A compromised guardian key can freeze the registry at will. It cannot unpause, upgrade, or touch alerts, so the harm is a denial of service that lasts until the admin unpauses. See Attack Scenario 10.
 - **Pause Outlasting Alert TTL**: While paused, `renew_alert_ttl` and `bump_alert` are blocked. A pause longer than an alert's remaining persistent TTL can archive that alert, and restoring it requires off-chain state restoration. See Attack Scenario 9.
 - **Pause With No Reachable Admin**: `unpause` and `upgrade` both require the admin key. If the admin key is lost while the registry is paused, no in-contract path exists to resume operation.
-- **Multi-Sig Governance**: The admin role is a single address. The optional `TimelockDelay` provides a time-based safety window for `upgrade` and `TransferAdmin`, but it is not a multi-signature scheme; external multi-sig accounts must still be used where multiple approvers are required. When no `TimelockDelay` is configured (delay of zero), `upgrade` and `TransferAdmin` execute immediately.
+- **Residual Risk: Single Admin Key**: The admin role is one address, and the contract has no timelock, no second approver, and no on-chain multi-signature check. Whoever can produce a valid `require_auth()` for the admin address can, in one transaction and with no delay or cancellation window:
+  - replace the contract WASM via `upgrade`, which grants full control over every alert, including its owner, rules, and webhook hash, and over the watcher-gating logic;
+  - remove any alert via `remove_alert_by_admin`, or change `LIMIT` and the `WATCHREG` address;
+  - set or clear the guardian, and pause or unpause the registry;
+  - transfer admin via `transfer_admin`, or via `propose_admin_transfer` followed by `accept_admin_transfer` to an address they control.
+
+  Mitigations are external to the contract: use a Stellar multi-signature account as the admin address (its `require_auth()` threshold is enforced by the network), keep signing keys in hardware or a secret manager, and alert on `("admin", "upgrade")`, `("admin", "propose")`, and `("admin", "transfer")` events. Those events are observable after the fact but do not block the action.
 
 ---
 
@@ -137,7 +133,7 @@ The contract supports:
 ### Attack scenarios
 
 - **Admin transfer accepted after a direct transfer (#365, #410).** A proposal to address B survives an admin rotation to C, and B accepts it. `transfer_admin` clears `PendingAdminTransfer`, so the old proposal cannot be accepted by its target after the handover.
-- **Admin transfer accepted after the timelock is enabled (#404).** `AlertRegistry` has no timelock; that case is handled by the `WatcherRegistry` section. Here the equivalent risk is a proposal that is still live during an incident. `accept_admin_transfer` is blocked by `pause`, and `cancel_admin_transfer` remains available while paused, so an admin can revoke the proposal before it is accepted.
+- **Admin transfer accepted during an incident.** `AlertRegistry` has no timelock, so there is no enable-timelock transition to guard against (the #404 case applies to `WatcherRegistry` only). The relevant risk is a proposal that is still live during an incident. `accept_admin_transfer` is blocked by `pause`, and `cancel_admin_transfer` remains available while paused, so an admin can revoke the proposal before it is accepted.
 - **Stale webhook rotation (#392).** `confirm_webhook` rejects a staged hash once `WEBHOOK_PROPOSAL_EXPIRY_LEDGERS` has passed (`WebhookProposalExpired`, 29), but **the staged hash is not removed**. It stays in `pending_webhook_hash` until the owner cancels or re-proposes. A fresh proposal overwrites it, but an owner who forgets it leaves a dormant routing change on the alert. Note that `propose_webhook` itself does not expire: it can re-stage at any time.
 - **Direct update races a staged rotation.** A staged hash must not be promoted over a newer direct `update_webhook`. `update_webhook` clears `pending_webhook_hash`, so a later `confirm_webhook` has nothing to promote. See [ADR 0001](adr/0001-two-phase-webhook-rotation.md).
 
@@ -203,13 +199,15 @@ stellar contract invoke --id <ALERT_REGISTRY_CONTRACT_ID> --network <NETWORK> --
 - **Vector**: Former admin or attacker attempts to call `transfer_admin` or `set_watcher_registry` after admin role transfer.
 - **Outcome**: `assert_admin()` checks stored `ADMIN` address; unauthorized calls return `ContractError::Unauthorized`.
 
-### 7. Compromised Admin Key Attempts Instant Upgrade or Admin Swap
-- **Vector**: An attacker who has obtained the admin key attempts to immediately replace the contract WASM via `upgrade` or hand off the admin role via `TransferAdmin` to lock out the legitimate admin.
-- **Outcome**: When a `TimelockDelay` is configured, the attacker can only `propose` the change. The change cannot be executed until the delay elapses; premature execution fails with `ContractError::TimelockNotElapsed`. During the delay window, the legitimate admin (or governance) can observe the proposal and `cancel` it. The attacker cannot shorten the delay to bypass this window, because lowering `TimelockDelay` is itself timelocked (raise-only outside the timelock).
+### 7. Compromised Admin Key Replaces Contract WASM
+- **Vector**: An attacker who has obtained the admin key calls `upgrade` with a malicious WASM hash.
+- **Outcome**: The upgrade executes in the same transaction. There is no `TimelockNotElapsed` path and no cancel step. The attacker can change any alert's behaviour and read or alter any stored state, and the legitimate admin cannot intervene before it takes effect.
+- **Mitigation**: None inside the contract. Hold the admin address as a multi-signature account, and alert on `("admin", "upgrade")` so that any unexpected upgrade is noticed immediately. Recovery after the fact requires a second `upgrade` by the admin, which only works if the admin key is still held.
 
-### 8. Attempt to Bypass the Timelock While Paused
-- **Vector**: Attacker (or a compromised admin) pauses the contract and then attempts to `upgrade` or `TransferAdmin` immediately, hoping the paused state provides a shortcut.
-- **Outcome**: The timelock gating is enforced regardless of paused state. The change still requires a prior `propose` and must wait for the delay to elapse; early execution fails with `ContractError::TimelockNotElapsed`.
+### 8. Compromised Admin Key Hands Off the Admin Role
+- **Vector**: An attacker who has obtained the admin key calls `propose_admin_transfer` naming an address they control, then calls `accept_admin_transfer` from that address.
+- **Outcome**: Both calls succeed in consecutive transactions. The expiry window does not protect the legitimate admin here, because the attacker controls the nominee. The legitimate admin can only block the transfer by submitting `cancel_admin_transfer` before acceptance, and only if it notices the `("admin", "propose")` event in time.
+- **Mitigation**: Hold the admin address as a multi-signature account. Alert on `("admin", "propose")` and `("admin", "transfer")` and page on any event that was not initiated by the operator.
 
 ### 9. Guardian Griefing via Pause
 - **Vector**: A guardian key, or a monitoring bot holding it, pauses the registry and keeps it paused. Only the admin can lift the pause, so the guardian can keep the registry frozen for as long as it likes.
@@ -236,7 +234,7 @@ stellar contract invoke --id <ALERT_REGISTRY_CONTRACT_ID> --network <NETWORK> --
 | **Per-Owner Spam Throttling** | `get_active_alert_count_for_owner` <= `LIMIT` check | ✅ Enforced (when configured) |
 | **Rule Descriptor Validation** | Bounded list (<= 50) + recognized prefix check | ✅ Enforced |
 | **Safe TTL Extension & Clamping** | `bump_alert` clamped to `MAX_TTL`; write-time `DEFAULT_TTL` | ✅ Enforced |
-| **Timelocked Upgrade & Admin Transfer** | Optional `TimelockDelay` with `propose`/`execute`/`cancel`; raise-only delay; enforced even while paused | ✅ Enforced (when configured) |
+| **Admin Upgrade & Transfer Gating** | None. `upgrade` and admin transfer execute immediately under single-key admin auth (two-step handover only, no delay) | ❌ Not enforced. Residual risk: single admin key |
 | **Guardian Pause-Only Scope** | `assert_admin_or_guardian` on `pause`; `unpause` requires admin auth | ✅ Enforced (when configured) |
 | **Re-entrancy Protection** | Soroban atomic execution model + synchronous updates | ✅ Protocol Guarantee |
 | **Replay Protection** | Stellar transaction sequence numbers | ✅ Protocol Guarantee |
