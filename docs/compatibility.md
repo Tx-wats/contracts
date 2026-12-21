@@ -63,7 +63,8 @@ When preparing a new release tag:
    - Update root `CHANGELOG.md` with monorepo and contract changes.
    - Update `bindings/alert-registry/CHANGELOG.md` with package-specific changes and bump `package.json` version.
    - Update `bindings/watcher-registry/CHANGELOG.md` with package-specific changes and bump `package.json` version.
-6. [ ] **Tag & Release:** Push the release tag (e.g. `v0.1.0`) to trigger GitHub Actions publishing for ABIs and npm bindings (`@tx-wats/alert-registry-bindings` and `@tx-wats/watcher-registry-bindings`).
+6. [ ] **Update Supported Versions:** Set the `Supported Versions` table in `SECURITY.md` so the new minor line is marked ✅ and the previous line is marked ❌ (unsupported) once the release is cut.
+7. [ ] **Tag & Release:** Push the release tag (e.g. `v0.1.0`) to trigger GitHub Actions publishing for ABIs and npm bindings (`@tx-wats/alert-registry-bindings` and `@tx-wats/watcher-registry-bindings`).
 
 ---
 
