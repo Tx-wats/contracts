@@ -6,6 +6,7 @@
 #   ./scripts/keeper.sh alerts --ids-file ids.txt [--ttl 535680]
 #   ./scripts/keeper.sh prune --owners-file owners.txt
 #   ./scripts/keeper.sh prune-contracts --targets-file targets.txt
+#   ./scripts/keeper.sh sync --state-dir keeper-state [--start-ledger N]
 #
 # Environment:
 #   NETWORK                 testnet (default) or mainnet
@@ -148,13 +149,35 @@ cmd_prune_contracts() {
   fi
 }
 
+# Rebuild the alert ID, owner and target lists from AlertRegistry events. The
+# files are written to --state-dir, which also stores the last processed ledger,
+# so each run only reads new events. Gated deployments hide owner and target
+# from events; see scripts/keeper_sync.py and docs/keeper-guide.md.
+cmd_sync() {
+  local state_dir="" start_ledger=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --state-dir)    state_dir="${2:?--state-dir needs a value}";       shift 2 ;;
+      --start-ledger) start_ledger="${2:?--start-ledger needs a value}"; shift 2 ;;
+      *) echo "Unknown argument: $1" >&2; exit 1 ;;
+    esac
+  done
+  [[ -n "$state_dir" ]] || { echo "Error: --state-dir required" >&2; exit 1; }
+  require_env ALERT_REGISTRY_ID
+
+  local args=(--rpc-url "$RPC_URL" --contract-id "$ALERT_REGISTRY_ID" --state-dir "$state_dir")
+  [[ -n "$start_ledger" ]] && args+=(--start-ledger "$start_ledger")
+  python3 "$(dirname "${BASH_SOURCE[0]}")/keeper_sync.py" "${args[@]}"
+}
+
 case "${1:-}" in
   instance) shift; cmd_instance "$@" ;;
   alerts)   shift; cmd_alerts "$@" ;;
   prune)    shift; cmd_prune "$@" ;;
   prune-contracts) shift; cmd_prune_contracts "$@" ;;
+  sync)     shift; cmd_sync "$@" ;;
   *)
-    sed -n '2,13p' "$0" >&2
+    sed -n '2,14p' "$0" >&2
     exit 1
     ;;
 esac
