@@ -63,6 +63,59 @@ jobs:
             stellar contract optimize --wasm "target/wasm32-unknown-unknown/release/$w.wasm"
           done
 
+      # Issue #799 — Check out the PR's base commit so its WASM can be compared
+      - name: Checkout base branch
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      # continue-on-error: a base that fails to build should not block the PR;
+      # the delta report shows "n/a" for it instead.
+      - name: Build base WASM binaries
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        working-directory: base
+        run: cargo build --release --target wasm32-unknown-unknown --locked -p alert-registry -p watcher-registry
+
+      - name: Optimize base WASM binaries
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        working-directory: base
+        run: |
+          for w in alert_registry watcher_registry; do
+            stellar contract optimize --wasm "target/wasm32-unknown-unknown/release/$w.wasm"
+          done
+
+      # Issue #799 — Post a head vs. base size delta to the job summary
+      - name: Report binary size delta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          {
+            echo "### WASM binary size"
+            echo
+            echo "| Contract | Base | PR | Delta |"
+            echo "|---|---:|---:|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for wasm in target/wasm32-unknown-unknown/release/*.optimized.wasm; do
+            name=$(basename "$wasm")
+            HEAD_SIZE=$(stat -c%s "$wasm")
+            BASE_WASM="base/$wasm"
+
+            if [ "$EVENT_NAME" = "pull_request" ] && [ -f "$BASE_WASM" ]; then
+              BASE_SIZE=$(stat -c%s "$BASE_WASM")
+              DELTA=$(( HEAD_SIZE - BASE_SIZE ))
+              PCT=$(awk -v b="$BASE_SIZE" -v d="$DELTA" 'BEGIN { printf "%+.2f", d * 100 / b }')
+              echo "| $name | ${BASE_SIZE} B | ${HEAD_SIZE} B | ${DELTA} B (${PCT}%) |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| $name | n/a | ${HEAD_SIZE} B | n/a |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
       - name: Check binary sizes
         run: |
           LIMIT=$(( ${{ env.WASM_SIZE_LIMIT_KB }} * 1024 ))
