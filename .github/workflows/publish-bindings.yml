@@ -185,11 +185,19 @@ jobs:
         run: npm test
 
       # ── Publish to npm ───────────────────────────────────────────────────────
+      # Issue #832 — prerelease tags (e.g. v1.0.0-rc.1) publish under the `next`
+      # dist-tag so they are never installed by default. Stable tags keep `latest`.
       - name: Publish to npm
         working-directory: bindings/watcher-registry
-        run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            npm publish --access public --tag next
+          else
+            npm publish --access public
+          fi
 
       # ── Post-publish smoke test ─────────────────────────────────────────────
       # Install the just-published package from the public registry (retrying
