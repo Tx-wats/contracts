@@ -52,6 +52,39 @@ echo "==> Network: $NETWORK"
 echo "==> Upgrading contract: $CONTRACT ($CONTRACT_ID)"
 echo "==> Identity: $IDENTITY ($ADMIN)"
 
+# Run a contract function and strip quotes/whitespace from the result.
+contract_invoke() {
+  stellar contract invoke \
+    --id "$CONTRACT_ID" \
+    --source "$IDENTITY" \
+    --network "$NETWORK" \
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$NETWORK_PASSPHRASE" \
+    -- "$@" | tr -d '"[:space:]'
+}
+
+# Migrate the stored schema from $1 up to the CURRENT_SCHEMA_VERSION in the
+# source the contract was built from. No-op when the versions match.
+migrate_schema() {
+  local old_schema="$1" count_fn new_schema count cursor
+  case "$CONTRACT" in
+    alert-registry) count_fn=get_alert_count ;;
+    watcher-registry) count_fn=get_watcher_count ;;
+  esac
+  # The new code's target version, read from the source it was built from.
+  new_schema=$(sed -n 's/^pub const CURRENT_SCHEMA_VERSION: u32 = \([0-9]*\);/\1/p' "contracts/$CONTRACT/src/lib.rs")
+  echo "==> Schema version: on-chain $old_schema, new code $new_schema"
+  if [[ "$old_schema" -lt "$new_schema" ]]; then
+    count=$(contract_invoke "$count_fn")
+    cursor=0
+    while [[ "$(contract_invoke get_schema_version)" -lt "$new_schema" ]]; do
+      cursor=$(contract_invoke migrate --caller "$ADMIN" --from "$old_schema" --to "$new_schema" --cursor "$cursor")
+      echo "==> migrate: cursor $cursor / $count"
+    done
+    echo "==> Migration complete: schema version $new_schema"
+  fi
+}
+
 # Build only the target crate with -p and --locked via common build_contract helper
 WASM="$(wasm_path "$CONTRACT")"
 build_contract "$CONTRACT"
@@ -87,6 +120,7 @@ if [ "$EXECUTE" = true ]; then
   echo "    Pending action:    $PENDING_ACTION"
   echo ""
   confirm_mainnet "Contract: $CONTRACT ($CONTRACT_ID)" "Current WASM Hash: $CURRENT_WASM_HASH" "Pending action: $PENDING_ACTION"
+  OLD_SCHEMA=$(contract_invoke get_schema_version)
   echo "==> Executing pending timelocked admin action on $CONTRACT_ID..."
   stellar contract invoke \
     --id "$CONTRACT_ID" \
@@ -97,6 +131,7 @@ if [ "$EXECUTE" = true ]; then
     -- execute_admin_action \
     --caller "$ADMIN"
   echo "==> Timelocked admin action successfully executed on $CONTRACT_ID"
+  migrate_schema "$OLD_SCHEMA"
   exit 0
 fi
 
@@ -165,20 +200,7 @@ if [ "$PROPOSE" = true ]; then
   exit 0
 fi
 
-# Run an AlertRegistry function and strip quotes/whitespace from the result.
-alert_invoke() {
-  stellar contract invoke \
-    --id "$CONTRACT_ID" \
-    --source "$IDENTITY" \
-    --network "$NETWORK" \
-    --rpc-url "$RPC_URL" \
-    --network-passphrase "$NETWORK_PASSPHRASE" \
-    -- "$@" | tr -d '"[:space:]'
-}
-
-if [ "$CONTRACT" = "alert-registry" ]; then
-  OLD_SCHEMA=$(alert_invoke get_schema_version)
-fi
+OLD_SCHEMA=$(contract_invoke get_schema_version)
 
 echo "==> Upgrading contract $CONTRACT_ID directly..."
 stellar contract invoke \
@@ -198,19 +220,6 @@ if [[ "$DEPLOYED_HASH" != "$NEW_WASM_HASH" ]]; then
   exit 1
 fi
 
-if [ "$CONTRACT" = "alert-registry" ]; then
-  # The new code's target version, read from the source it was built from.
-  NEW_SCHEMA=$(sed -n 's/^pub const CURRENT_SCHEMA_VERSION: u32 = \([0-9]*\);/\1/p' contracts/alert-registry/src/lib.rs)
-  echo "==> Schema version: on-chain $OLD_SCHEMA, new code $NEW_SCHEMA"
-  if [[ "$OLD_SCHEMA" -lt "$NEW_SCHEMA" ]]; then
-    ALERT_COUNT=$(alert_invoke get_alert_count)
-    CURSOR=0
-    while [[ "$(alert_invoke get_schema_version)" -lt "$NEW_SCHEMA" ]]; do
-      CURSOR=$(alert_invoke migrate --caller "$ADMIN" --from "$OLD_SCHEMA" --to "$NEW_SCHEMA" --cursor "$CURSOR")
-      echo "==> migrate: cursor $CURSOR / $ALERT_COUNT"
-    done
-    echo "==> Migration complete: schema version $NEW_SCHEMA"
-  fi
-fi
+migrate_schema "$OLD_SCHEMA"
 
 echo "==> Upgrade complete. Contract $CONTRACT_ID now runs WASM $NEW_WASM_HASH"
