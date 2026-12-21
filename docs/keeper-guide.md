@@ -175,6 +175,24 @@ Monitor the keeper itself and the TTL state it is responsible for:
 - **Keeper balance.** A keeper with no XLM fails every call. Alert on a low
   balance before it reaches zero.
 
+## Scheduled Testnet Keeper (CI)
+
+[`.github/workflows/testnet-keeper.yml`](../.github/workflows/testnet-keeper.yml)
+runs `scripts/keeper.sh instance` and `scripts/keeper.sh alerts` on testnet every
+12 hours. It reads the registry IDs from the testnet section of
+[DEPLOYMENTS.md](../DEPLOYMENTS.md). It needs two settings in the repository:
+
+- **Secret `TESTNET_KEEPER_SECRET`:** the secret key of a funded testnet account
+  that pays fees only. Use a dedicated account. It must not be the deployer or
+  any admin, owner or watcher.
+- **Variable `TESTNET_KEEPER_ALERT_IDS`:** the live alert IDs, one per line. If
+  it is unset, alert bumps are skipped with a warning and only the instance
+  bumps run.
+
+A failed run opens an issue titled "Testnet keeper run failed". The next
+successful run closes it. Testnet resets wipe state, so after a reset update
+DEPLOYMENTS.md first, or the keeper will fail against the old IDs.
+
 ## Related
 
 - [docs/ttl.md](ttl.md): TTL values, the threshold rules and the per-function
