@@ -548,8 +548,8 @@ Queues a timelocked admin action (`AdminAction::Upgrade(hash)` or `AdminAction::
 
 One-shot read of the registry's configuration, so dashboards and monitoring
 tools do not need to call `get_admins`, `is_paused`, `get_timelock_delay`,
-`get_pending_action`, `get_pending_admin_transfer` and `get_watcher_count`
-separately.
+`get_pending_action`, `get_pending_admin_transfer`, `get_watcher_count`,
+`get_guardian` and `get_schema_version` separately.
 
 **Parameters:** none
 
@@ -563,6 +563,8 @@ separately.
 | `pending_action` | `Option<PendingAction>` | Queued timelocked admin action, if any |
 | `pending_admin_transfer` | `Option<Address>` | Address named in the pending admin transfer, if any |
 | `watcher_count` | `u32` | Number of registered watchers |
+| `guardian` | `Option<Address>` | Configured guardian address, if any (unlike `get_guardian`, absent is `None` rather than an error) |
+| `schema_version` | `u32` | Stored storage schema version (`0` for pre-versioning deployments) |
 
 **Errors:** none (read-only call; never panics on uninitialized storage — an
 uninitialized registry reports empty `admins` and zeroed counters).
@@ -680,6 +682,27 @@ Removes up to `max_count` registered watchers in a single call. Batched fallback
 **Returns:** nothing
 
 **Errors:** `Unauthorized` if `admin` is not an existing admin; `BelowMinWatchers` if removing `max_count` watchers would drop the count below `MIN_WATCHERS`.
+
+---
+
+### `remove_watchers`
+
+Removes exactly the addresses named in `watchers`, unlike `clear_watchers_batch`'s unordered-prefix removal. Addresses not currently registered are ignored. The whole call is rejected — no partial removal — if removing every matched address would drop the watcher count below `MIN_WATCHERS`. Each removed watcher has its `WatcherInfo`/`WatcherScope` cleaned up and gets its own `("watcher", "remove")` event, matching `remove_watcher`'s per-address behavior.
+
+**Requires auth:** `admin`
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `admin` | `Address` | An existing admin |
+| `watchers` | `Vec<Address>` | Addresses to remove; unregistered entries are ignored |
+
+**Returns:** `Result<(), ContractError>`
+
+**Errors:** `NotInitialized`; `Unauthorized` if `admin` is not in the admin set; `Paused` if the registry is paused; `BelowMinWatchers` if removing the matched watchers would drop the count below `MIN_WATCHERS`.
+
+**Events:** one `(Symbol("watcher"), Symbol("remove"))` per removed watcher with data `(watcher: Address)` — N events for N removals, not a single batched event.
 
 ---
 
@@ -1001,6 +1024,22 @@ Keepers should call this periodically on low-traffic deployments. See [docs/ttl.
 
 ---
 
+### `bump_watcher_ttl`
+
+Extends the TTL of the persistent `WatcherInfo` and `WatcherScope` entries for each address in `watchers`. `bump_instance_ttl` only refreshes the instance entry and never touches these per-watcher persistent entries, and reading them via `get_watcher_info`/`get_watcher_scope` only extends whichever one that specific read happens to touch (and not at all when the entry doesn't exist) — this is the dedicated keep-alive entrypoint for both. It is permissionless and needs no auth, like `bump_instance_ttl`. Addresses that are not currently registered watchers are silently skipped rather than failing the whole call.
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `watchers` | `Vec<Address>` | Addresses whose `WatcherInfo`/`WatcherScope` TTL should be extended; unregistered entries are skipped |
+
+**Returns:** `Result<(), ContractError>`
+
+**Errors:** `BatchTooLarge` if `watchers` has more than `MAX_PAGE_SIZE` entries — the whole call is rejected, not truncated, matching `are_watchers_authorized`'s documented contract for oversized batches.
+
+---
+
 ## Errors
 
 The contract defines a single error enum ([`lib.rs`](../contracts/watcher-registry/src/lib.rs)). Each variant is returned as `Err(ContractError::…)` from the relevant entrypoint.
@@ -1025,6 +1064,15 @@ The contract defines a single error enum ([`lib.rs`](../contracts/watcher-regist
 | `TimelockNotExpired` | `11` | `execute_admin_action` | The queued action's delay has not elapsed yet. |
 | `StringTooLong` | `17` | `set_watcher_info` | A `WatcherInfo` string field exceeds its length cap. |
 | `ScopeTooLong` | `18` | `set_watcher_scope` | The `WatcherScope` vector exceeds `MAX_WATCHER_SCOPE_LEN`. |
+| `BatchTooLarge` | — | `bump_watcher_ttl` | `watchers` has more than `MAX_PAGE_SIZE` entries; the whole call is rejected, not truncated. |
+| `DelayIncreaseTooLarge` | — | `set_timelock_delay` | A single direct call would raise the delay by more than `MAX_DIRECT_DELAY_INCREASE` above its current value — see [Timelock delay](#timelock-delay). |
+
+(Note: this table's discriminant values and `MAX_WATCHER_SCOPE_LEN` name are
+stale against the real `lib.rs` — the real enum has several duplicated
+discriminants and the real constant is `MAX_SCOPE_LEN`. Pre-existing,
+left as-is here since reconciling the whole table is out of scope for this
+change; the two new rows above intentionally omit a discriminant number
+rather than add another possibly-wrong one.)
 
 See [Error handling: raw vs `try_` calls](#error-handling-raw-vs-try_-calls) for how these surface through the generated SDK client.
 
@@ -1045,6 +1093,8 @@ Callers that need external-account-only or disjoint-role guarantees must enforce
 ## Timelock delay
 
 The timelock delay can be **raised** directly with `set_timelock_delay(admin, delay)`, which is raise-only: it returns `TimelockRequired` for any value below the current delay. To **lower** the delay — including disabling it with `0` — queue `AdminAction::SetTimelockDelay(new_delay)` via `propose_admin_action` and let it mature before `execute_admin_action`. `propose_admin_action` accepts lower and zero delays (subject to `MAX_TIMELOCK_DELAY`); the timelock itself protects the reduction, so a compromised admin cannot silently shorten the delay.
+
+A direct raise is also capped per call: `set_timelock_delay` returns `DelayIncreaseTooLarge` if `delay` exceeds the current value by more than `MAX_DIRECT_DELAY_INCREASE` (17,280 ledgers ≈ 1 day). A single admin cannot unilaterally jump straight to `MAX_TIMELOCK_DELAY` (≈30 days) in one call; reaching it directly takes roughly 30 separate calls, each capped at the same step, giving the other admins a window to notice and react. Routing a large increase through `propose_admin_action` instead does **not** substitute for this cap: the queue's wait is the *current* delay, so when the current delay is `0` (the common starting case) a proposed `SetTimelockDelay` becomes executable on the very next ledger — no real delay at all. An admin who needs to freeze the registry immediately in a genuine emergency should call `pause` instead, which takes effect instantly and does not depend on the timelock delay.
 
 ---
 

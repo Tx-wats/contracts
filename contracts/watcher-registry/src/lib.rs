@@ -106,6 +106,14 @@ pub enum ContractError {
     OperatorTooLong = 19,
     /// Returned by `set_watcher_scope` when `scope` exceeds [`MAX_SCOPE_LEN`].
     ScopeTooLong = 20,
+    /// Returned by `set_timelock_delay` when a single direct call would
+    /// raise the delay by more than [`MAX_DIRECT_DELAY_INCREASE`]. Reaching
+    /// a higher delay directly requires multiple separate calls (each
+    /// capped at the same step), which gives other admins a chance to
+    /// notice and react before the maximum is reached; see
+    /// [`WatcherRegistry::set_timelock_delay`]'s doc comment for the
+    /// recovery story.
+    DelayIncreaseTooLarge = 21,
 }
 
 // ── TTL constants ────────────────────────────────────────────────────────────
@@ -143,6 +151,20 @@ pub const MAX_ADMINS: u32 = 10;
 /// Prevents governance deadlock where proposals would saturate at `u32::MAX` and
 /// become permanently unexecutable.
 pub const MAX_TIMELOCK_DELAY: u32 = 518_400;
+/// Maximum amount a single direct [`WatcherRegistry::set_timelock_delay`]
+/// call may raise the delay above its current value (17_280 ledgers ≈ 1 day
+/// at nominal 5s/ledger — roughly 30 steps to climb from `0` to
+/// [`MAX_TIMELOCK_DELAY`]).
+///
+/// A single admin should not be able to unilaterally impose the full
+/// ~30-day maximum delay in one call, locking out genuine governance changes
+/// with no window for the other admins to notice and cancel. Reaching the
+/// maximum directly requires several separate calls, each capped at this
+/// step; see [`WatcherRegistry::set_timelock_delay`]'s doc comment for why
+/// routing large increases through the propose/execute queue instead does
+/// not help when the current delay is `0` (the common case), and for the
+/// real emergency lever.
+pub const MAX_DIRECT_DELAY_INCREASE: u32 = 17_280;
 /// Minimum number of registered watchers that must remain after
 /// `remove_watcher` or `clear_all_watchers`. Prevents an admin (or a
 /// compromised admin key) from halting the monitoring system entirely.
@@ -255,6 +277,15 @@ pub struct WatcherRegistryConfiguration {
     pub pending_admin_transfer: Option<(Address, Address, u32)>,
     /// Number of registered watchers.
     pub watcher_count: u32,
+    /// The configured guardian address, if any. Surfaced here so monitoring
+    /// can read it alongside everything else without a separate call to
+    /// [`WatcherRegistry::get_guardian`], which errors with
+    /// [`ContractError::GuardianNotSet`] rather than returning `None` when no
+    /// guardian is configured.
+    pub guardian: Option<Address>,
+    /// The stored storage schema version (see [`CURRENT_SCHEMA_VERSION`]).
+    /// `0` for contracts deployed before schema versioning existed.
+    pub schema_version: u32,
 }
 
 // ── Timelock types ───────────────────────────────────────────────────────────
@@ -835,6 +866,85 @@ impl WatcherRegistry {
         Ok(())
     }
 
+    /// Remove a chosen set of watchers in a single call (any admin may call this).
+    ///
+    /// Unlike [`WatcherRegistry::clear_watchers_batch`], which removes an
+    /// unordered prefix of the internal list, this removes exactly the
+    /// addresses named in `watchers` — any entries not currently registered
+    /// are ignored. The whole call is rejected (no partial removal) if
+    /// removing every matched address would drop the watcher count below
+    /// [`MIN_WATCHERS`], matching [`WatcherRegistry::remove_watcher`]'s
+    /// single-watcher guard.
+    ///
+    /// Each watcher actually removed has its [`WatcherInfo`] and
+    /// [`WatcherScope`] entries deleted, matching
+    /// [`WatcherRegistry::remove_watcher`], and emits its own
+    /// `("watcher", "remove")` event — one event per removed watcher, not
+    /// one event for the whole batch, so existing single-removal listeners
+    /// (e.g. `AlertRegistry` watcher-gating) need no special-casing for the
+    /// batch call.
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `admin`, who must be an
+    /// existing admin.
+    /// # Errors
+    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
+    /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
+    /// Returns [`ContractError::Paused`] if the registry is paused.
+    /// Returns [`ContractError::BelowMinWatchers`] if removing the matched watchers would drop the count below [`MIN_WATCHERS`].
+    /// # Panics
+    /// Panics if the contract's stored state is malformed or missing.
+    pub fn remove_watchers(
+        env: Env,
+        admin: Address,
+        watchers: Vec<Address>,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+        Self::assert_not_paused(&env)?;
+
+        let current = Self::load_watchers(&env);
+        let mut to_remove: Vec<Address> = vec![&env];
+        let mut remaining: Vec<Address> = vec![&env];
+        for i in 0..current.len() {
+            let w = current.get(i).unwrap();
+            let mut matched = false;
+            for j in 0..watchers.len() {
+                if watchers.get(j).unwrap() == w {
+                    matched = true;
+                    break;
+                }
+            }
+            if matched {
+                to_remove.push_back(w);
+            } else {
+                remaining.push_back(w);
+            }
+        }
+
+        if to_remove.is_empty() {
+            return Ok(());
+        }
+
+        if remaining.len() < MIN_WATCHERS {
+            return Err(ContractError::BelowMinWatchers);
+        }
+
+        env.storage().instance().set(&DataKey::Watchers, &remaining);
+
+        for i in 0..to_remove.len() {
+            let w = to_remove.get(i).unwrap();
+            Self::delete_watcher_metadata(&env, &w);
+            Self::decrement_watcher_count(&env);
+            env.events().publish(
+                (symbol_short!("watcher"), symbol_short!("remove")),
+                (w,),
+            );
+        }
+
+        Ok(())
+    }
+
     /// Atomically replace `old_watcher` with `new_watcher` in a single transaction.
     ///
     /// Useful for key rotation — the old address is deauthorized and the new
@@ -1122,20 +1232,25 @@ impl WatcherRegistry {
     ///
     /// Aggregates [`WatcherRegistry::get_admins`], [`WatcherRegistry::is_paused`],
     /// [`WatcherRegistry::get_timelock_delay`], [`WatcherRegistry::get_pending_action`],
-    /// [`WatcherRegistry::get_pending_admin_transfer`] and
-    /// [`WatcherRegistry::get_watcher_count`] into a single call so dashboards
-    /// need only one simulation.
+    /// [`WatcherRegistry::get_pending_admin_transfer`],
+    /// [`WatcherRegistry::get_watcher_count`], the configured guardian (as an
+    /// `Option<Address>` rather than [`WatcherRegistry::get_guardian`]'s
+    /// error-on-absent shape) and the storage schema version into a single
+    /// call so dashboards need only one simulation.
     /// # Errors
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     pub fn get_configuration(env: Env) -> Result<WatcherRegistryConfiguration, ContractError> {
         let admins = Self::get_admins(env.clone())?;
+        let guardian: Option<Address> = env.storage().instance().get(&DataKey::Guardian);
         Ok(WatcherRegistryConfiguration {
             admins,
             paused: Self::is_paused(env.clone()),
             timelock_delay: Self::timelock_delay(&env),
             pending_action: Self::get_pending_action(env.clone()),
             pending_admin_transfer: Self::get_pending_admin_transfer(env.clone()),
-            watcher_count: Self::get_watcher_count(env),
+            watcher_count: Self::get_watcher_count(env.clone()),
+            guardian,
+            schema_version: Self::get_schema_version(env),
         })
     }
 
@@ -1532,6 +1647,59 @@ impl WatcherRegistry {
             .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_AMOUNT);
     }
 
+    /// Extend the TTL of the persistent [`WatcherInfo`] and [`WatcherScope`]
+    /// entries for each address in `watchers`.
+    ///
+    /// [`WatcherRegistry::bump_instance_ttl`] only refreshes the instance
+    /// entry; it does not touch per-watcher persistent entries, and reading
+    /// them via [`WatcherRegistry::get_watcher_info`] /
+    /// [`WatcherRegistry::get_watcher_scope`] only extends the TTL of
+    /// whichever one of the two that specific call happens to read (and not
+    /// at all if the entry doesn't exist). A keeper that wants to keep an
+    /// active watcher's metadata and scope alive without exercising either
+    /// read path needs a dedicated entrypoint — this is it.
+    ///
+    /// Callable by anyone and requires no auth, like
+    /// [`WatcherRegistry::bump_instance_ttl`] — it only refreshes TTLs and
+    /// never reads or changes registry state in a way that needs
+    /// authorization. Addresses that are not currently registered watchers
+    /// (never registered, or since removed) are silently skipped rather than
+    /// failing the whole call: a keeper bumping TTLs for every watcher it
+    /// knows about should not have one stale address abort the batch.
+    ///
+    /// `watchers` is capped at [`MAX_PAGE_SIZE`] entries — a larger input is
+    /// rejected outright (not truncated), matching
+    /// [`WatcherRegistry::are_watchers_authorized`]'s documented contract for
+    /// oversized batches, so a keeper always knows every requested address
+    /// was actually considered.
+    /// # Errors
+    /// Returns [`ContractError::BatchTooLarge`] if `watchers` has more than [`MAX_PAGE_SIZE`] entries.
+    pub fn bump_watcher_ttl(env: Env, watchers: Vec<Address>) -> Result<(), ContractError> {
+        if watchers.len() > MAX_PAGE_SIZE {
+            return Err(ContractError::BatchTooLarge);
+        }
+
+        for i in 0..watchers.len() {
+            let watcher = watchers.get(i).unwrap();
+
+            let info_key = DataKey::WatcherInfo(watcher.clone());
+            if env.storage().persistent().has(&info_key) {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&info_key, DEFAULT_TTL, MAX_TTL);
+            }
+
+            let scope_key = DataKey::WatcherScope(watcher);
+            if env.storage().persistent().has(&scope_key) {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&scope_key, DEFAULT_TTL, MAX_TTL);
+            }
+        }
+
+        Ok(())
+    }
+
     // ── Timelock ─────────────────────────────────────────────────────────────
 
     /// Set the timelock delay, in ledgers, applied to sensitive admin actions
@@ -1547,6 +1715,25 @@ impl WatcherRegistry {
     /// [`AdminAction::SetTimelockDelay`], so a compromised admin key cannot
     /// simply switch the protection off.
     ///
+    /// A single direct call can raise the delay by at most
+    /// [`MAX_DIRECT_DELAY_INCREASE`] above its current value — reaching
+    /// [`MAX_TIMELOCK_DELAY`] from `0` directly takes several separate
+    /// calls. This is deliberately a **step cap**, not a requirement to
+    /// route large increases through [`WatcherRegistry::propose_admin_action`]
+    /// instead: that queue's delay before execution is the *current* delay,
+    /// so when the current delay is `0` (the common starting case) a
+    /// proposed [`AdminAction::SetTimelockDelay`] becomes executable on the
+    /// very next ledger anyway, giving no real protection for exactly the
+    /// case this guard exists for. The step cap holds regardless of the
+    /// current delay's value.
+    ///
+    /// An admin who genuinely needs to freeze the registry immediately in a
+    /// real emergency (e.g. a suspected compromised admin key) should use
+    /// [`WatcherRegistry::pause`] instead, which takes effect instantly and
+    /// does not depend on the timelock delay at all — raising this delay is
+    /// about slowing down *future* governance changes, not stopping an
+    /// in-progress incident.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `caller`, who must be an
     /// existing admin.
@@ -1555,6 +1742,8 @@ impl WatcherRegistry {
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
     /// Returns [`ContractError::DelayTooLarge`] if `delay_ledgers` exceeds [`MAX_TIMELOCK_DELAY`].
     /// Returns [`ContractError::TimelockRequired`] if `delay_ledgers` is below the current delay.
+    /// Returns [`ContractError::DelayIncreaseTooLarge`] if `delay_ledgers` exceeds the current
+    /// delay by more than [`MAX_DIRECT_DELAY_INCREASE`].
     pub fn set_timelock_delay(
         env: Env,
         caller: Address,
@@ -1567,8 +1756,13 @@ impl WatcherRegistry {
             return Err(ContractError::DelayTooLarge);
         }
 
-        if delay_ledgers < Self::timelock_delay(&env) {
+        let current = Self::timelock_delay(&env);
+        if delay_ledgers < current {
             return Err(ContractError::TimelockRequired);
+        }
+
+        if delay_ledgers > current.saturating_add(MAX_DIRECT_DELAY_INCREASE) {
+            return Err(ContractError::DelayIncreaseTooLarge);
         }
 
         Self::do_set_timelock_delay(&env, &caller, delay_ledgers);
@@ -1798,12 +1992,18 @@ impl WatcherRegistry {
 
     /// Delete the [`WatcherInfo`] and [`WatcherScope`] entries for `watcher`,
     /// so a re-registered address starts with no metadata and no scope.
+    ///
+    /// Both entries live in **persistent** storage (see
+    /// [`WatcherRegistry::set_watcher_info`] and
+    /// [`WatcherRegistry::set_watcher_scope`]), so they must be removed from
+    /// the same tier — removing from instance storage would silently no-op
+    /// and leave the real entries (and their TTL) behind.
     fn delete_watcher_metadata(env: &Env, watcher: &Address) {
         env.storage()
-            .instance()
+            .persistent()
             .remove(&DataKey::WatcherInfo(watcher.clone()));
         env.storage()
-            .instance()
+            .persistent()
             .remove(&DataKey::WatcherScope(watcher.clone()));
     }
 
@@ -1921,9 +2121,15 @@ impl WatcherRegistry {
 
     /// Load the scope set configured for `watcher`, or an empty vec
     /// (unrestricted) if none has been set.
+    ///
+    /// [`WatcherRegistry::set_watcher_scope`] writes this entry to
+    /// **persistent** storage (see [`DataKey::WatcherScope`]'s own doc
+    /// comment), so this must read from the same tier — reading from
+    /// instance storage would always observe "no scope set" regardless of
+    /// what was actually configured.
     fn load_watcher_scope(env: &Env, watcher: &Address) -> Vec<Address> {
         env.storage()
-            .instance()
+            .persistent()
             .get(&DataKey::WatcherScope(watcher.clone()))
             .unwrap_or_else(|| vec![env])
     }
@@ -3968,12 +4174,16 @@ mod tests {
             ContractError::DelayTooLarge
         );
 
-        // MAX_TIMELOCK_DELAY itself is accepted
+        // MAX_TIMELOCK_DELAY itself is a valid value, but jumping to it
+        // directly from 0 in one call exceeds the per-call step cap (#756) —
+        // see test_set_timelock_delay_direct_increase_is_step_capped for
+        // reaching it via repeated capped increases instead.
         assert_eq!(
             client
                 .try_set_timelock_delay(&admin, &MAX_TIMELOCK_DELAY)
+                .unwrap_err()
                 .unwrap(),
-            Ok(())
+            ContractError::DelayIncreaseTooLarge
         );
 
         // Proposing a delay exceeding MAX_TIMELOCK_DELAY is also rejected
@@ -4763,5 +4973,255 @@ mod tests {
             client.try_get_admins().unwrap_err().unwrap(),
             ContractError::NotInitialized
         );
+    }
+
+    // ── #759 — get_configuration includes guardian and schema_version ───────
+
+    #[test]
+    fn test_get_configuration_includes_guardian_and_schema_version() {
+        let (env, admin, client) = setup();
+        let guardian = Address::generate(&env);
+
+        let config = client.get_configuration();
+        assert!(config.guardian.is_none());
+        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+
+        client.set_guardian(&admin, &Some(guardian.clone()));
+        let config = client.get_configuration();
+        assert_eq!(config.guardian, Some(guardian));
+        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+    }
+
+    // ── #758 — remove_watchers (batch removal of a chosen set) ──────────────
+
+    #[test]
+    fn test_remove_watchers_removes_exactly_the_chosen_set() {
+        let (env, admin, client) = setup();
+        let w1 = Address::generate(&env);
+        let w2 = Address::generate(&env);
+        let w3 = Address::generate(&env);
+        client.register_watchers(&admin, &vec![&env, w1.clone(), w2.clone(), w3.clone()]);
+
+        // Unregistered addresses mixed in are ignored, not errors.
+        let unregistered = Address::generate(&env);
+        client.remove_watchers(&admin, &vec![&env, w1.clone(), unregistered, w3.clone()]);
+
+        let remaining = client.get_watchers();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining.get(0).unwrap(), w2);
+        assert_eq!(client.get_watcher_count(), 1);
+    }
+
+    #[test]
+    fn test_remove_watchers_rejected_when_paused() {
+        let (env, admin, client) = setup();
+        let w1 = Address::generate(&env);
+        let w2 = Address::generate(&env);
+        client.register_watchers(&admin, &vec![&env, w1.clone(), w2.clone()]);
+        client.pause(&admin);
+
+        assert_eq!(
+            client
+                .try_remove_watchers(&admin, &vec![&env, w1])
+                .unwrap_err()
+                .unwrap(),
+            ContractError::Paused
+        );
+        assert_eq!(client.get_watcher_count(), 2);
+    }
+
+    #[test]
+    fn test_remove_watchers_rejected_below_min_watchers() {
+        let (env, admin, client) = setup();
+        let w1 = Address::generate(&env);
+        let w2 = Address::generate(&env);
+        client.register_watchers(&admin, &vec![&env, w1.clone(), w2.clone()]);
+
+        // Removing both would drop the count to 0, below MIN_WATCHERS (1).
+        assert_eq!(
+            client
+                .try_remove_watchers(&admin, &vec![&env, w1.clone(), w2.clone()])
+                .unwrap_err()
+                .unwrap(),
+            ContractError::BelowMinWatchers
+        );
+        // No partial removal: both watchers are still registered.
+        assert_eq!(client.get_watcher_count(), 2);
+        assert!(vec_contains(&client.get_watchers(), &w1));
+        assert!(vec_contains(&client.get_watchers(), &w2));
+    }
+
+    #[test]
+    fn test_remove_watchers_cleans_metadata_and_emits_per_watcher_events() {
+        use soroban_sdk::testutils::Events as _;
+
+        let (env, admin, client) = setup();
+        let w1 = Address::generate(&env);
+        let w2 = Address::generate(&env);
+        let w3 = Address::generate(&env);
+        let target = Address::generate(&env);
+        client.register_watchers(&admin, &vec![&env, w1.clone(), w2.clone(), w3.clone()]);
+        client.set_watcher_scope(&admin, &w1, &vec![&env, target]);
+        client.set_watcher_info(
+            &admin,
+            &w2,
+            &Some(WatcherInfo {
+                label: String::from_str(&env, "two"),
+                operator: String::from_str(&env, "ops"),
+            }),
+        );
+
+        let before = env.events().all().len();
+        client.remove_watchers(&admin, &vec![&env, w1.clone(), w2.clone()]);
+        let after = env.events().all().len();
+
+        // One ("watcher", "remove") event per removed watcher, not one for
+        // the whole batch.
+        assert_eq!(after - before, 2);
+        assert_eq!(client.get_watcher_scope(&w1).len(), 0);
+        assert!(client.get_watcher_info(&w2).is_none());
+    }
+
+    // ── #757 — bump_watcher_ttl (keep-alive for WatcherInfo/WatcherScope) ───
+
+    #[test]
+    fn test_bump_watcher_ttl_extends_info_and_scope() {
+        use soroban_sdk::testutils::storage::Persistent as _;
+
+        let (env, admin, client) = setup();
+        let w = Address::generate(&env);
+        let target = Address::generate(&env);
+        client.register_watcher(&admin, &w);
+        client.set_watcher_scope(&admin, &w, &vec![&env, target]);
+        client.set_watcher_info(
+            &admin,
+            &w,
+            &Some(WatcherInfo {
+                label: String::from_str(&env, "l"),
+                operator: String::from_str(&env, "o"),
+            }),
+        );
+
+        advance_ledgers(&env, DEFAULT_TTL + 1);
+
+        let info_key = DataKey::WatcherInfo(w.clone());
+        let scope_key = DataKey::WatcherScope(w.clone());
+        let (before_info_ttl, before_scope_ttl) = env.as_contract(&client.address, || {
+            (
+                env.storage().persistent().get_ttl(&info_key),
+                env.storage().persistent().get_ttl(&scope_key),
+            )
+        });
+
+        client.bump_watcher_ttl(&vec![&env, w.clone()]);
+
+        let (after_info_ttl, after_scope_ttl) = env.as_contract(&client.address, || {
+            (
+                env.storage().persistent().get_ttl(&info_key),
+                env.storage().persistent().get_ttl(&scope_key),
+            )
+        });
+
+        assert!(after_info_ttl > before_info_ttl);
+        assert!(after_scope_ttl > before_scope_ttl);
+    }
+
+    #[test]
+    fn test_bump_watcher_ttl_skips_unknown_addresses() {
+        let (env, admin, client) = setup();
+        let w = Address::generate(&env);
+        let unknown = Address::generate(&env);
+        client.register_watcher(&admin, &w);
+        client.set_watcher_info(
+            &admin,
+            &w,
+            &Some(WatcherInfo {
+                label: String::from_str(&env, "l"),
+                operator: String::from_str(&env, "o"),
+            }),
+        );
+
+        // An address with no WatcherInfo/WatcherScope entry at all must not
+        // abort the whole batch — the valid entry alongside it still gets
+        // bumped.
+        assert_eq!(
+            client.try_bump_watcher_ttl(&vec![&env, unknown, w.clone()]).unwrap(),
+            Ok(())
+        );
+        assert!(client.get_watcher_info(&w).is_some());
+    }
+
+    #[test]
+    fn test_bump_watcher_ttl_rejects_oversized_batch() {
+        let (env, _admin, client) = setup();
+        let mut batch: Vec<Address> = vec![&env];
+        for _ in 0..=MAX_PAGE_SIZE {
+            batch.push_back(Address::generate(&env));
+        }
+        assert_eq!(
+            client.try_bump_watcher_ttl(&batch).unwrap_err().unwrap(),
+            ContractError::BatchTooLarge
+        );
+    }
+
+    // ── #756 — direct timelock delay increases are step-capped ──────────────
+
+    #[test]
+    fn test_set_timelock_delay_direct_increase_is_step_capped() {
+        let (_env, admin, client) = setup();
+
+        // A direct jump from 0 straight to MAX_DIRECT_DELAY_INCREASE + 1 is
+        // rejected...
+        assert_eq!(
+            client
+                .try_set_timelock_delay(&admin, &(MAX_DIRECT_DELAY_INCREASE + 1))
+                .unwrap_err()
+                .unwrap(),
+            ContractError::DelayIncreaseTooLarge
+        );
+
+        // ...but exactly MAX_DIRECT_DELAY_INCREASE in one call is accepted.
+        assert_eq!(
+            client
+                .try_set_timelock_delay(&admin, &MAX_DIRECT_DELAY_INCREASE)
+                .unwrap(),
+            Ok(())
+        );
+        assert_eq!(client.get_timelock_delay(), MAX_DIRECT_DELAY_INCREASE);
+
+        // A further jump of more than one step from the new current value is
+        // also rejected...
+        assert_eq!(
+            client
+                .try_set_timelock_delay(
+                    &admin,
+                    &(MAX_DIRECT_DELAY_INCREASE + MAX_DIRECT_DELAY_INCREASE + 1)
+                )
+                .unwrap_err()
+                .unwrap(),
+            ContractError::DelayIncreaseTooLarge
+        );
+
+        // ...while a second full step succeeds.
+        client.set_timelock_delay(&admin, &(MAX_DIRECT_DELAY_INCREASE * 2));
+        assert_eq!(client.get_timelock_delay(), MAX_DIRECT_DELAY_INCREASE * 2);
+    }
+
+    #[test]
+    fn test_set_timelock_delay_reaches_max_via_repeated_capped_increases() {
+        let (_env, admin, client) = setup();
+
+        let steps = MAX_TIMELOCK_DELAY / MAX_DIRECT_DELAY_INCREASE;
+        for i in 1..=steps {
+            client.set_timelock_delay(&admin, &(MAX_DIRECT_DELAY_INCREASE * i));
+        }
+        assert_eq!(
+            client.get_timelock_delay(),
+            MAX_DIRECT_DELAY_INCREASE * steps
+        );
+
+        // The final partial step up to the exact maximum is also allowed.
+        client.set_timelock_delay(&admin, &MAX_TIMELOCK_DELAY);
+        assert_eq!(client.get_timelock_delay(), MAX_TIMELOCK_DELAY);
     }
 }
