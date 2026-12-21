@@ -1,6 +1,6 @@
 .PHONY: build test lint fmt check-events shellcheck deploy-testnet verify upgrade audit \
         bindings bindings-watcher bindings-alert bindings-all clean spec-check spec-golden-update \
-        fuzz-build proptest-nightly e2e
+        fuzz-build proptest-nightly e2e e2e-run
 
 build:
 	cargo build --release --target wasm32-unknown-unknown --locked -p alert-registry -p watcher-registry
@@ -99,6 +99,9 @@ E2E_RPC_URL := http://localhost:8000/soroban-rpc
 E2E_PASSPHRASE := Standalone Network ; February 2017
 
 e2e: build
+	$(MAKE) e2e-run || { docker rm -f quickstart-local >/dev/null 2>&1; exit 1; }
+
+e2e-run:
 	docker rm -f quickstart-local 2>/dev/null || true
 	docker run -d -p 8000:8000 --name quickstart-local stellar/quickstart --local --core-log-level error
 	for i in $$(seq 1 80); do \
@@ -112,4 +115,4 @@ e2e: build
 	curl -s "http://localhost:8000/friendbot?addr=$$(stellar keys address deployer)" >/dev/null
 	NETWORK=local RPC_URL=$(E2E_RPC_URL) NETWORK_PASSPHRASE="$(E2E_PASSPHRASE)" \
 		FRIENDBOT_URL=http://localhost:8000/friendbot STELLAR_IDENTITY=deployer IDENTITY=deployer \
-		bash scripts/deploy.sh
+		bash scripts/deploy.sh --watcher "$$(stellar keys address deployer)"
