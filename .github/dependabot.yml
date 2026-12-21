@@ -12,6 +12,29 @@ updates:
         patterns:
           - "*"
 
+  # Fuzz crate lockfiles (separate workspaces, not covered by the root Cargo.lock)
+  - package-ecosystem: "cargo"
+    directory: "/contracts/alert-registry/fuzz"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      cargo-fuzz-alert-registry:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "cargo"
+    directory: "/contracts/watcher-registry/fuzz"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      cargo-fuzz-watcher-registry:
+        patterns:
+          - "*"
+
   # npm dependencies for AlertRegistry TypeScript bindings
   - package-ecosystem: "npm"
     directory: "/bindings/alert-registry"
