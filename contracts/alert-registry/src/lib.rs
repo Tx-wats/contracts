@@ -413,6 +413,12 @@ pub enum ContractError {
     /// Returned by `set_alert_expiry` when `active_until_ledger` is at or before
     /// the current ledger sequence (instantly expired).
     InvalidAlertExpiry = 34,
+    /// Returned by `get_alerts_modified_since_ledger` and
+    /// `get_alerts_modified_since_ledger_with_sync_state` when `since_ledger` is
+    /// below [`AlertRegistry::get_min_sync_ledger`] (and not `0`): removal
+    /// tombstones in that window may already be expired, so the client must
+    /// discard local state and resync with `since_ledger = 0` (#721).
+    FullResyncRequired = 37,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -3972,22 +3978,27 @@ impl AlertRegistry {
     /// in the ID range `[offset, offset + limit)` (clamped to the current
     /// alert count) with `updated_ledger >= since_ledger`.
     ///
+    /// # Errors
+    /// [`ContractError::FullResyncRequired`] when `since_ledger` is non-zero and
+    /// below [`AlertRegistry::get_min_sync_ledger`]: tombstones in that window
+    /// may have expired, so the caller must resync from `since_ledger = 0`.
+    ///
     /// # Note
     /// The scan cost of a single call is bounded by `limit`, not by the total
     /// size of the registry, so callers should page through with a bounded
     /// `limit` (see [`AlertRegistry::get_global_alert_limit`] for an admin-settable ceiling
     /// on total registry size) rather than requesting the whole ID space in
     /// one call.
-    #[must_use]
     pub fn get_alerts_modified_since_ledger(
         env: Env,
         since_ledger: u32,
         offset: u32,
         limit: u32,
-    ) -> Vec<AlertConfig> {
-        Self::scan_alerts_modified(&env, offset, limit, |cfg| {
+    ) -> Result<Vec<AlertConfig>, ContractError> {
+        Self::assert_sync_cursor_in_window(&env, since_ledger)?;
+        Ok(Self::scan_alerts_modified(&env, offset, limit, |cfg| {
             cfg.updated_ledger >= since_ledger
-        })
+        }))
     }
 
     /// Get alerts modified since a ledger, including snooze/expiry/suspension state.
@@ -3995,12 +4006,14 @@ impl AlertRegistry {
     /// Like [`AlertRegistry::get_alerts_modified_since_ledger`], but also includes
     /// whether each alert is suspended, its snooze deadline, and its expiry deadline.
     /// This avoids three extra calls per alert for watchers deciding whether to fire.
+    /// Returns [`ContractError::FullResyncRequired`] under the same condition.
     pub fn get_alerts_modified_since_ledger_with_sync_state(
         env: Env,
         since_ledger: u32,
         offset: u32,
         limit: u32,
-    ) -> Vec<AlertConfigWithSyncState> {
+    ) -> Result<Vec<AlertConfigWithSyncState>, ContractError> {
+        Self::assert_sync_cursor_in_window(&env, since_ledger)?;
         let total: u64 = env
             .storage()
             .instance()
@@ -4040,7 +4053,7 @@ impl AlertRegistry {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// Return the oldest ledger sequence from which incremental sync is
@@ -4050,11 +4063,21 @@ impl AlertRegistry {
     /// removal at ledger `L` is only guaranteed visible until
     /// `L + TOMBSTONE_TTL`. A client whose sync cursor (the `since_ledger` it
     /// would pass to [`Self::get_alerts_modified_since_ledger`]) is below this
-    /// value may have missed tombstones and must fall back to a full resync
-    /// (`since_ledger = 0`, discarding local state first).
+    /// value may have missed tombstones. Those reads now return
+    /// [`ContractError::FullResyncRequired`] for such cursors, so the client must
+    /// fall back to a full resync (`since_ledger = 0`, discarding local state first).
     #[must_use]
     pub fn get_min_sync_ledger(env: Env) -> u32 {
         env.ledger().sequence().saturating_sub(TOMBSTONE_TTL)
+    }
+
+    /// Reject a non-zero sync cursor that predates the tombstone window (#721).
+    /// `0` is always accepted: it is the full-resync request itself.
+    fn assert_sync_cursor_in_window(env: &Env, since_ledger: u32) -> Result<(), ContractError> {
+        if since_ledger != 0 && since_ledger < Self::get_min_sync_ledger(env.clone()) {
+            return Err(ContractError::FullResyncRequired);
+        }
+        Ok(())
     }
 
     /// Get the total number of alerts ever registered.
@@ -7402,6 +7425,55 @@ mod tests_legacy {
         env.ledger()
             .with_mut(|li| li.sequence_number = 100 + TOMBSTONE_TTL + 5);
         assert_eq!(client.get_min_sync_ledger(), 105);
+    }
+
+    // 22d. Cursors older than the tombstone window get an explicit full-resync error (#721)
+    #[test]
+    fn test_sync_cursor_past_tombstone_ttl_requires_full_resync() {
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+        env.ledger().with_mut(|li| li.sequence_number = 100);
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "A"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        client.remove_alert(&owner, &id);
+
+        // Advance past the tombstone window: min sync ledger is now 105.
+        env.ledger()
+            .with_mut(|li| li.sequence_number = 100 + TOMBSTONE_TTL + 5);
+        assert_eq!(client.get_min_sync_ledger(), 105);
+
+        // A cursor below the window must not silently return a partial result.
+        assert_eq!(
+            client
+                .try_get_alerts_modified_since_ledger(&104u32, &0u32, &u32::MAX)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::FullResyncRequired
+        );
+        assert_eq!(
+            client
+                .try_get_alerts_modified_since_ledger_with_sync_state(&104u32, &0u32, &u32::MAX)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::FullResyncRequired
+        );
+
+        // A cursor at the boundary is accepted, and 0 is always the resync request.
+        assert!(client
+            .try_get_alerts_modified_since_ledger(&105u32, &0u32, &u32::MAX)
+            .is_ok());
+        assert!(client
+            .try_get_alerts_modified_since_ledger(&0u32, &0u32, &u32::MAX)
+            .is_ok());
+        assert!(client
+            .try_get_alerts_modified_since_ledger_with_sync_state(&0u32, &0u32, &u32::MAX)
+            .is_ok());
     }
 
     // 23. since is exclusive of nothing — boundary value exactly equal is included

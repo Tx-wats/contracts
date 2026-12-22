@@ -848,7 +848,7 @@ passing a larger value is safe and does not create an unbounded RPC simulation.
 
 ### `get_min_sync_ledger`
 
-Returns the oldest ledger sequence from which incremental sync is guaranteed to include every removal tombstone (`current_ledger - TOMBSTONE_TTL`, saturating at 0). If a client's `since_ledger` cursor is below this value it must fall back to a full resync.
+Returns the oldest ledger sequence from which incremental sync is guaranteed to include every removal tombstone (`current_ledger - TOMBSTONE_TTL`, saturating at 0). If a client's `since_ledger` cursor is below this value it must fall back to a full resync. The sync reads enforce this: `get_alerts_modified_since_ledger` and `get_alerts_modified_since_ledger_with_sync_state` return `ContractError::FullResyncRequired` (error code `37`) for any non-zero `since_ledger` below this value instead of silently omitting removals. `since_ledger = 0` is never rejected.
 
 **Returns:** `u32`
 
@@ -877,7 +877,9 @@ Provides unambiguous **incremental sync** for watcher nodes keyed on monotonic l
 | `offset` | `u32` | Number of alert IDs to skip from the start of ID space |
 | `limit` | `u32` | Maximum number of IDs to scan |
 
-**Returns:** `Vec<(u64, AlertConfig)>` — live alerts matching `updated_ledger >= since_ledger`.
+**Returns:** `Result<Vec<AlertConfig>, ContractError>` — live alerts and removal tombstones matching `updated_ledger >= since_ledger`.
+
+**Errors:** `FullResyncRequired` (37) when `since_ledger` is non-zero and below [`get_min_sync_ledger`](#get_min_sync_ledger). The client must discard its local state and resync from `since_ledger = 0`.
 
 ---
 

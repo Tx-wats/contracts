@@ -97,7 +97,9 @@ The bindings provide TypeScript types and methods for all AlertRegistry contract
 - `get_active_contract_alerts_paged` - Get a page of active alerts for a contract (bounded replacement for `get_active_alerts_for_contract`)
 - `get_alerts_by_owner_paginated` - Get paginated alerts by owner
 - `get_alerts_modified_since` - Get a bounded page of alerts modified since a timestamp
-- `get_alerts_modified_since_ledger` - Get a bounded page of alerts modified since a monotonic ledger sequence
+- `get_alerts_modified_since_ledger` - Get a bounded page of alerts modified since a monotonic ledger sequence. Throws `FullResyncRequired` (error 37) when `since_ledger` is non-zero and below `get_min_sync_ledger`; discard local state and resync from `0`
+- `get_alerts_modified_since_ledger_with_sync_state` - Same as above, plus suspension/snooze/expiry state; throws `FullResyncRequired` under the same condition
+- `get_min_sync_ledger` - Oldest `since_ledger` cursor that still sees every removal tombstone (`current_ledger - TOMBSTONE_TTL`)
 - `get_alert_count` - Get total number of alerts ever registered
 - `get_active_alert_count` - Get number of active alerts for an owner (**deprecated** — unbounded; prefer `get_non_removed_alert_count` or paginated reads)
 - `get_active_contract_alert_count` - Get number of active alerts for a target contract
