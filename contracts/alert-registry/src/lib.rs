@@ -78,6 +78,8 @@ pub const WEBHOOK_PROPOSAL_EXPIRY_LEDGERS: u32 = 120_960;
 pub const MAX_DEACTIVATIONS_PER_CALL: u32 = 50;
 /// Maximum number of owner-index entries examined by one expired-alert prune pass.
 pub const MAX_PRUNE_PER_CALL: u32 = 50;
+/// Maximum number of tag-index entries examined by one `set_alerts_active_by_tag` call.
+pub const MAX_TAG_TOGGLES_PER_CALL: u32 = 50;
 /// Threshold, in ledgers, below which the contract's instance entry is
 /// extended by [`AlertRegistry::bump_instance_ttl`] and by every write to
 /// instance storage. Approximately 24 hours at the nominal 5-second ledger
@@ -3142,6 +3144,88 @@ impl AlertRegistry {
     #[must_use]
     pub fn get_alert_ids_by_tag(env: Env, tag: String) -> Vec<u64> {
         Self::tag_index(&env, &tag)
+    }
+
+    /// Activate or deactivate every alert owned by `caller` that carries `tag`,
+    /// one window at a time (#742).
+    ///
+    /// Walks the [`AlertRegistry::get_alert_ids_by_tag`] index for `tag` from
+    /// `cursor` and examines at most [`MAX_TAG_TOGGLES_PER_CALL`] entries per
+    /// call. Ownership is checked per alert: alerts owned by other addresses
+    /// that share the tag are skipped, never modified, so one owner's call
+    /// cannot fail because of another owner's alerts. Alerts already in the
+    /// requested state are skipped, and when `active` is `true` alerts suspended
+    /// by an admin are skipped (the same rules as [`AlertRegistry::set_alert_active`]).
+    ///
+    /// # Returns
+    /// The cursor to pass to the next call. A value equal to or beyond the tag
+    /// index length means the walk is complete.
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `caller`.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::Paused`] while the contract is paused.
+    ///
+    /// # Events
+    /// Emits `(Symbol("alert"), Symbol("act_set"))` with data
+    /// `(config_id, owner, active)` for each alert that changes, matching
+    /// [`AlertRegistry::set_alert_active`].
+    pub fn set_alerts_active_by_tag(
+        env: Env,
+        caller: Address,
+        tag: String,
+        active: bool,
+        cursor: u32,
+    ) -> Result<u32, ContractError> {
+        caller.require_auth();
+        Self::assert_not_paused(&env)?;
+
+        let ids = Self::tag_index(&env, &tag);
+        let start = cursor.min(ids.len());
+        let end = (start + MAX_TAG_TOGGLES_PER_CALL).min(ids.len());
+        let mut delta: i32 = 0;
+
+        for i in start..end {
+            let config_id = ids.get(i).unwrap();
+            let mut config = match env
+                .storage()
+                .persistent()
+                .get::<DataKey, AlertConfig>(&DataKey::Alert(config_id))
+            {
+                Some(cfg) => cfg,
+                None => continue,
+            };
+            if config.owner != caller || config.active == active {
+                continue;
+            }
+            if active
+                && env
+                    .storage()
+                    .persistent()
+                    .has(&DataKey::AdminSuspended(config_id))
+            {
+                continue;
+            }
+
+            config.active = active;
+            config.updated_at = env.ledger().timestamp();
+            config.updated_ledger = env.ledger().sequence();
+            config.revision = config.revision.saturating_add(1);
+            Self::persist_alert(&env, config_id, &config);
+            delta += if active { 1 } else { -1 };
+
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("act_set")),
+                (config_id, caller.clone(), active),
+            );
+        }
+
+        if delta != 0 {
+            Self::adjust_owner_active_count(&env, &caller, delta);
+        }
+
+        Ok(end)
     }
 
     /// Return the rule descriptors recognized by [`AlertRegistry::validate_rule`]

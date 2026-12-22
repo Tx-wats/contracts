@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
 ### Added
 
+- **Bulk activate/deactivate by tag (#742).** `set_alerts_active_by_tag(caller, tag, active, cursor)` toggles the caller's alerts that carry `tag`, examining at most `MAX_TAG_TOGGLES_PER_CALL` (50) index entries per call. It returns the cursor for the next call; a value at or beyond `get_alert_ids_by_tag(tag).len()` means the walk is done. Alerts owned by other addresses are skipped, and admin-suspended alerts are not reactivated.
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach
   up to `MAX_TAGS_PER_ALERT` (8) tags to an alert, each 1 to `MAX_TAG_LEN` (32)
   bytes. `get_alert_tags(config_id)` returns them, or an empty vec if none were set.

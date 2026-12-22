@@ -7523,3 +7523,95 @@ fn test_remove_all_alerts_rejects_while_paused() {
     let result = client.try_remove_all_alerts(&owner);
     assert_eq!(result, Err(Ok(ContractError::Paused)));
 }
+
+// ── #742: bulk activate/deactivate by tag ───────────────────────────────────
+
+fn register_tagged_alert(
+    env: &Env,
+    client: &AlertRegistryClient,
+    owner: &Address,
+    tag: &str,
+) -> u64 {
+    let target = Address::generate(env);
+    let id = client.register_alert(
+        owner,
+        &target,
+        &str(env, "Alert"),
+        &hash64(env),
+        &vec![env, str(env, "rule:transfer")],
+    );
+    client.set_alert_tags(owner, &id, &vec![env, str(env, tag)]);
+    id
+}
+
+#[test]
+fn test_set_alerts_active_by_tag_is_bounded_and_resumable() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let tag = str(&env, "prod");
+
+    let total = MAX_TAG_TOGGLES_PER_CALL + 1;
+    for _ in 0..total {
+        register_tagged_alert(&env, &client, &owner, "prod");
+    }
+    assert_eq!(client.get_alert_ids_by_tag(&tag).len(), total);
+
+    let cursor = client.set_alerts_active_by_tag(&owner, &tag, &false, &0);
+    assert_eq!(cursor, MAX_TAG_TOGGLES_PER_CALL);
+    assert_eq!(client.get_active_alert_count(&owner), 1);
+
+    let cursor = client.set_alerts_active_by_tag(&owner, &tag, &false, &cursor);
+    assert_eq!(cursor, total);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+
+    // A cursor at the end is a no-op that still reports completion.
+    assert_eq!(
+        client.set_alerts_active_by_tag(&owner, &tag, &false, &cursor),
+        total
+    );
+}
+
+#[test]
+fn test_set_alerts_active_by_tag_only_touches_callers_alerts() {
+    let (env, _admin, client) = setup();
+    let owner1 = Address::generate(&env);
+    let owner2 = Address::generate(&env);
+    let mine = register_tagged_alert(&env, &client, &owner1, "prod");
+    let theirs = register_tagged_alert(&env, &client, &owner2, "prod");
+    let tag = str(&env, "prod");
+
+    // Another owner's alert under the same tag must not fail or change the call.
+    let cursor = client.set_alerts_active_by_tag(&owner1, &tag, &false, &0);
+    assert_eq!(cursor, 2);
+    assert_eq!(client.get_alert_active_flag(&owner1, &mine), Some(false));
+    assert_eq!(client.get_alert_active_flag(&owner2, &theirs), Some(true));
+    assert_eq!(client.get_active_alert_count(&owner1), 0);
+    assert_eq!(client.get_active_alert_count(&owner2), 1);
+
+    client.set_alerts_active_by_tag(&owner1, &tag, &true, &0);
+    assert_eq!(client.get_alert_active_flag(&owner1, &mine), Some(true));
+    assert_eq!(client.get_active_alert_count(&owner1), 1);
+    assert_eq!(client.get_active_alert_count(&owner2), 1);
+}
+
+#[test]
+fn test_set_alerts_active_by_tag_skips_admin_suspended() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let id = register_tagged_alert(&env, &client, &owner, "prod");
+    client.deactivate_alert_by_admin(&admin, &id);
+
+    client.set_alerts_active_by_tag(&owner, &str(&env, "prod"), &true, &0);
+    assert_eq!(client.get_alert_active_flag(&owner, &id), Some(false));
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+}
+
+#[test]
+fn test_set_alerts_active_by_tag_rejects_while_paused() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    register_tagged_alert(&env, &client, &owner, "prod");
+    client.pause(&admin);
+    let result = client.try_set_alerts_active_by_tag(&owner, &str(&env, "prod"), &false, &0);
+    assert_eq!(result, Err(Ok(ContractError::Paused)));
+}
