@@ -300,6 +300,30 @@ stellar contract invoke \
     --guardian <NEW_GUARDIAN_ADDRESS>
   ```
 
+### Action 2.4: Keep Alerts Alive During a Long Pause
+A pause freezes writes but does **not** stop the TTL clock. Every alert expires `DEFAULT_TTL` (17 280 ledgers, about 24 hours) after its last write, so a pause that lasts longer than a day archives any alert nobody has bumped. Archived entries are not deleted, but they can only be restored with `RestoreFootprintOp`, which is not automated (see [docs/ttl.md](ttl.md#implications)).
+
+`bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for` remain allowed while `AlertRegistry` is paused (#734), so run a keeper for the whole pause:
+
+1. **Immediately after pausing**, extend every alert your watchers rely on to the protocol maximum:
+   ```bash
+   stellar contract invoke \
+     --id <ALERT_REGISTRY_CONTRACT_ID> \
+     --source-account <KEEPER_SECRET> \
+     --network <NETWORK> \
+     -- \
+     bump_alert \
+     --config_id <ALERT_ID> \
+     --ttl 535680
+   ```
+   `bump_alert` needs no owner auth, so the admin or guardian keeper can run it on any alert. It leaves alert content unchanged.
+2. **Repeat at least every 12 hours** for as long as the pause lasts. Each bump resets the TTL to the value you request, so a 535 680-ledger bump (about 31 days) covers a long pause, but keep the cadence in case the pause outlasts that.
+3. **Keep the instance entry live** by calling `bump_instance_ttl` on both registries on the same schedule (see [docs/ttl.md](ttl.md#non-default-ttls)).
+4. **Do not rely on the pause for alert liveness.** Owners can also renew their own alerts with `renew_alert_ttl_for` during the pause. Those calls are allowed too.
+5. **Check the result.** An `("alert", "bump")` event with `(id, effective_ttl)` confirms each bump. If a bump fails with `AlertNotFound`, the alert had already archived. Tell its owner so they can re-register it after unpause.
+
+* Bumping does not unpause the registry, and it does not let any other mutation through. Only the admin can `unpause`, after the incident response is complete.
+
 ---
 
 ## 4. Phase 3: Verification of Rotation

@@ -1127,7 +1127,11 @@ impl AlertRegistry {
     /// - `initialize`, the one-time admin bootstrap;
     /// - `upgrade`, so a hot-fix can be deployed during an incident;
     /// - `migrate`, so an in-progress schema migration can be completed
-    ///   during an incident (see [`AlertRegistry::migrate`]).
+    ///   during an incident (see [`AlertRegistry::migrate`]);
+    /// - `bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for`, so alerts
+    ///   stay live through a long pause. They change only storage TTLs, never
+    ///   alert content, and without them every unbumped alert would archive
+    ///   after [`DEFAULT_TTL`] (~24 hours).
     ///
     /// Either the **admin** or the configured **guardian** (see
     /// [`AlertRegistry::set_guardian`]) may call `pause`. Only the admin may
@@ -2225,7 +2229,6 @@ impl AlertRegistry {
     /// Emits `(Symbol("alert"), Symbol("renew"))` with data `(id: u64, owner: Address)`.
     pub fn renew_alert_ttl(env: Env, caller: Address, config_id: u64) -> Result<(), ContractError> {
         caller.require_auth();
-        Self::assert_not_paused(&env)?;
 
         let config: AlertConfig = env
             .storage()
@@ -2268,7 +2271,6 @@ impl AlertRegistry {
         ttl: u32,
     ) -> Result<(), ContractError> {
         caller.require_auth();
-        Self::assert_not_paused(&env)?;
 
         let config: AlertConfig = env
             .storage()
@@ -3015,8 +3017,6 @@ impl AlertRegistry {
     /// Emits `(Symbol("alert"), Symbol("bump"))` with data
     /// `(id: u64, ttl: u32)` so off-chain indexers can track renewal activity.
     pub fn bump_alert(env: Env, config_id: u64, ttl: u32) -> Result<(), ContractError> {
-        Self::assert_not_paused(&env)?;
-
         let config: AlertConfig = env
             .storage()
             .persistent()
@@ -8886,6 +8886,58 @@ mod tests_legacy {
         assert_eq!(after.updated_at, before.updated_at);
         assert_eq!(after.updated_ledger, before.updated_ledger);
         assert_eq!(after.active, before.active);
+    }
+
+    // #734. TTL extension stays allowed while paused, so an incident pause
+    // longer than DEFAULT_TTL does not archive the alert.
+    #[test]
+    fn test_bump_alert_allowed_while_paused_survives_ledger_advance() {
+        let (env, admin, client) = setup();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Paused"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+
+        client.pause(&admin);
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+
+        assert_eq!(client.try_bump_alert(&id, &MAX_TTL).unwrap(), Ok(()));
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+        assert!(client.get_alert(&owner, &id).is_some());
+    }
+
+    // #734. Owner renewals stay allowed while paused, and the alert survives
+    // a ledger advance past DEFAULT_TTL.
+    #[test]
+    fn test_renew_alert_ttl_allowed_while_paused_survives_ledger_advance() {
+        let (env, admin, client) = setup();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Paused"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+
+        client.pause(&admin);
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+
+        assert_eq!(client.try_renew_alert_ttl(&owner, &id).unwrap(), Ok(()));
+        assert_eq!(
+            client.try_renew_alert_ttl_for(&owner, &id, &MAX_TTL).unwrap(),
+            Ok(())
+        );
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+        assert!(client.get_alert(&owner, &id).is_some());
     }
 
     // Issue #382: set_alert_active emits alert.active (distinct from alert.update)

@@ -754,6 +754,8 @@ Extends the TTL of an alert and its index entries without modifying any data. Th
 
 `renew_alert_ttl` always extends to `DEFAULT_TTL`. To renew for longer, use `renew_alert_ttl_for(caller, config_id, ttl)`: same auth and effects, but it extends to `ttl` ledgers, which must be between `DEFAULT_TTL` and `MAX_TTL` (otherwise `InvalidTtl`).
 
+Both renewal calls, and `bump_alert`, remain available while the contract is paused, so an owner can keep alerts alive through an incident (see [Pause](#pause)).
+
 ---
 
 ### `get_contract_alerts_paginated`
@@ -1383,6 +1385,7 @@ The only exemptions are deliberate (#203):
 | `pause`, `unpause` | The circuit-breaker itself must stay operable. |
 | `initialize` | One-time admin bootstrap. |
 | `upgrade` | Lets a hot-fix be deployed while paused. |
+| `bump_alert`, `renew_alert_ttl`, `renew_alert_ttl_for` | Keep alerts from archiving during a long pause (#734). They change only storage TTLs, never alert content. |
 
 This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_admin`, `remove_alert_by_admin`), limit and watcher-registry configuration, alert transfers (propose, accept, reject, cancel), `batch_remove_alert` and `prune_expired_alerts`. `deactivate_all_alerts` currently returns `0` instead of an error while paused (tracked separately in #204).
 

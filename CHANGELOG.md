@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — alert TTL extension allowed while paused (#734)
+
+- `bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for` no longer return
+  `Paused`. They change only storage TTLs, so an incident pause longer than
+  `DEFAULT_TTL` (~24 hours) no longer archives alerts that keep being bumped.
+  All other mutators remain blocked while paused.
+
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
