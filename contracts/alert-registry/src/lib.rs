@@ -2337,6 +2337,12 @@ impl AlertRegistry {
 
         Self::assert_owner(&config, &caller)?;
 
+        // No-op transition: leave storage untouched and emit nothing, so
+        // incremental-sync clients do not re-download an unchanged alert.
+        if config.label == label {
+            return Ok(());
+        }
+
         config.label = label;
         config.updated_at = env.ledger().timestamp();
         config.updated_ledger = env.ledger().sequence();

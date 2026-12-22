@@ -4466,6 +4466,43 @@ fn test_update_label_changes_label() {
     assert!(cfg.active);
 }
 
+// update_label with the current label is a no-op: no revision bump, no event
+#[test]
+fn test_update_label_same_label_is_noop() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Same"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let before = client.get_alert(&owner, &id).unwrap();
+
+    env.ledger().with_mut(|li| {
+        li.sequence_number += 10;
+        li.timestamp += 100;
+    });
+    assert_eq!(
+        client
+            .try_update_label(&owner, &id, &str(&env, "Same"))
+            .unwrap(),
+        Ok(())
+    );
+
+    let after = client.get_alert(&owner, &id).unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(after.updated_ledger, before.updated_ledger);
+    assert!(
+        env.events().all().is_empty(),
+        "a no-op label update must not emit an event"
+    );
+}
+
 // 19. update_label — unauthorized caller is rejected
 #[test]
 fn test_update_label_unauthorized() {
