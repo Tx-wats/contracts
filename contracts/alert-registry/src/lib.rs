@@ -2375,9 +2375,6 @@ impl AlertRegistry {
             .get::<DataKey, AlertConfig>(&DataKey::Alert(config_id))
         else {
             if Self::owner_index(&env, &caller).contains(config_id) {
-                let ids = Self::owner_index(&env, &caller);
-                let mut kept = vec![&env];
-                for id in ids.iter() {
                 let full_index = Self::owner_index(&env, &caller);
                 let mut kept: Vec<u64> = Vec::new(&env);
                 for id in full_index.iter() {
@@ -4338,6 +4335,10 @@ impl AlertRegistry {
     /// Examine one window of at most [`MAX_PRUNE_PER_CALL`] entries of `owner`'s
     /// index, starting at the stored prune cursor, and drop IDs whose alert
     /// record no longer exists. Returns how many were dropped.
+    ///
+    /// `has(Alert(id))` is the only existence signal available here. An
+    /// archived (restorable) record is not expired, so keepers should restore
+    /// archived alerts before pruning; see `docs/keeper-guide.md`.
     fn prune_owner_index(env: &Env, owner: &Address) -> u32 {
         let ids = Self::owner_index(env, owner);
         let cursor_key = DataKey::PruneCursor(owner.clone());

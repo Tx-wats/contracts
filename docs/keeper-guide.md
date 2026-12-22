@@ -117,12 +117,15 @@ listed (one address per line, `#` comments allowed):
 ./scripts/keeper.sh prune-contracts --targets-file /etc/keeper/targets.txt
 ```
 
-**Caveat:** the contract cannot tell an expired alert from an archived one,
-because a missing persistent entry looks the same either way. Pruning an owner
-whose alerts are archived but restorable removes their index entries. The
-alerts can still be restored by key, but they are no longer reachable through
-`get_alerts_by_owner` and the owner's quota slots are released. Restore archived
-alerts before pruning their owner.
+**Caveat:** an archived persistent entry is not the same as an expired one. It
+is restorable, and the contract only sees a missing `Alert(id)` through
+`has`/`get`. In a preflight simulation (recording mode, using the
+`soroban-env-host` 25.0.1 this repo locks), the host includes archived entries
+in the snapshot and restores the ones it reads. So `has` and `get` return the
+archived record, and the simulation reports the restore it needs rather than
+treating the alert as absent. Behaviour on submission without a restore has not
+been checked on a live network. Restore archived alerts before pruning their
+owner, and do not rely on a prune to clear the index entries of archived alerts.
 
 ## Restoring Archived Entries
 
