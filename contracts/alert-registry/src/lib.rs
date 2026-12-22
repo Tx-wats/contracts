@@ -722,11 +722,12 @@ impl AlertRegistry {
     /// avoid overflow regardless of the alert count.  `NEXT_ID` is kept as
     /// `u64` throughout; it is never truncated to `u32`.
     ///
-    /// The current build has no registered per-version field rewrite, so each
-    /// call advances the cursor over the live alert ID range doing no work,
-    /// and the version is only committed once `cursor` reaches
-    /// [`AlertRegistry::get_alert_count`]; see `docs/upgrade-guide.md` for how
-    /// to add a real rewrite step for a future layout change.
+    /// Each call applies the per-alert step registered for `(from, to)` to the
+    /// alert IDs in `[cursor, returned cursor)`. Pairs with no registered step
+    /// are rejected with [`ContractError::InvalidSchemaVersion`], so a version
+    /// is never committed without its transform having run. The version is
+    /// only committed once `cursor` reaches [`AlertRegistry::get_alert_count`];
+    /// see `docs/upgrade-guide.md` for how to register a step for a new layout.
     ///
     /// # Auth
     /// Requires a valid Stellar auth signature from the current admin.
@@ -766,6 +767,7 @@ impl AlertRegistry {
         if to <= from {
             return Err(ContractError::InvalidSchemaVersion);
         }
+        let step = Self::migration_step(from, to).ok_or(ContractError::InvalidSchemaVersion)?;
 
         // Enforce on-chain cursor: the caller must resume exactly where the
         // last call left off.  For the very first call in a migration the
@@ -781,6 +783,10 @@ impl AlertRegistry {
         let next_cursor: u64 = cursor
             .saturating_add(u64::from(MAX_PRUNE_PER_CALL))
             .min(total);
+
+        for id in cursor..next_cursor {
+            step(&env, id);
+        }
 
         if next_cursor >= total {
             // Migration complete: bump schema version and clean up cursor.
@@ -4839,6 +4845,28 @@ impl AlertRegistry {
             soroban_sdk::Symbol::new(env, "OwnerActiveCount"),
             owner.clone(),
         )
+    }
+
+    /// Per-alert transform for the registered schema step `from → to`, or
+    /// `None` if no step is registered for that pair.
+    fn migration_step(from: u32, to: u32) -> Option<fn(&Env, u64)> {
+        match (from, to) {
+            (1, 2) => Some(Self::migrate_alert_v1_to_v2),
+            _ => None,
+        }
+    }
+
+    /// Schema 1 → 2 step for one alert ID: moves the owner's counter from its
+    /// pre-rename key to `OwnerLiveCount` now, instead of on the owner's next
+    /// read. Alerts removed since registration have no record and are skipped.
+    fn migrate_alert_v1_to_v2(env: &Env, id: u64) {
+        if let Some(config) = env
+            .storage()
+            .persistent()
+            .get::<_, AlertConfig>(&DataKey::Alert(id))
+        {
+            Self::owner_live_count(env, &config.owner);
+        }
     }
 
     /// Persist the running per-owner live-alert counter with a refreshed TTL.

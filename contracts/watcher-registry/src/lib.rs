@@ -1425,14 +1425,15 @@ impl WatcherRegistry {
 
     /// Advance the storage schema version from `from` to `to`.
     ///
-    /// Resumable: `cursor` is the index of the next item to process in the
-    /// migration step. Pass `cursor == 0` to start; the call returns the
+    /// Resumable: `cursor` is the index of the next watcher to process in the
+    /// migration step. Each call processes up to [`MAX_PAGE_SIZE`] watchers
+    /// starting at `cursor`. Pass `cursor == 0` to start; the call returns the
     /// cursor to pass to the next call. When the cursor reaches the end of
-    /// the work for this step, the stored schema version is advanced to `to`
-    /// and the returned cursor is `0`.
+    /// the watcher list, the stored schema version is advanced to `to` and the
+    /// returned cursor is `0`.
     ///
-    /// The current layout needs no data rewriting, so a single call with
-    /// `cursor == 0` completes the migration.
+    /// The current layout needs no per-watcher rewrite, so a list of at most
+    /// [`MAX_PAGE_SIZE`] watchers completes in a single call with `cursor == 0`.
     ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `caller`, who must be an
@@ -1457,9 +1458,16 @@ impl WatcherRegistry {
             return Err(ContractError::InvalidSchemaVersion);
         }
 
-        // No data rewriting is required for the current layout; the cursor
-        // exists so future migrations can be resumed across transactions.
-        let _ = cursor;
+        let watchers = Self::load_watchers(&env);
+        let total = watchers.len();
+        let next_cursor = cursor.saturating_add(MAX_PAGE_SIZE).min(total);
+        for i in cursor..next_cursor {
+            let watcher = watchers.get(i).unwrap();
+            Self::migrate_watcher_entry(&env, from, to, &watcher);
+        }
+        if next_cursor < total {
+            return Ok(next_cursor);
+        }
 
         env.storage().instance().set(&DataKey::SchemaVersion, &to);
         env.events().publish(
@@ -1468,6 +1476,12 @@ impl WatcherRegistry {
         );
 
         Ok(0)
+    }
+
+    /// Per-watcher transform for the schema step `from → to`. No step rewrites
+    /// watcher entries yet, so every pair currently leaves the entry as is.
+    fn migrate_watcher_entry(env: &Env, from: u32, to: u32, watcher: &Address) {
+        let _ = (env, from, to, watcher);
     }
 
     /// Get the number of registered watchers as a cheap u32 read, avoiding

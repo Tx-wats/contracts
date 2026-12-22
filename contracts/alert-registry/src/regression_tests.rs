@@ -401,6 +401,84 @@ fn test_regression_owner_live_count_migrates_legacy_key() {
     assert_eq!(client.get_non_removed_alert_count(&owner), 6);
 }
 
+/// Fixture for the schema 1 → 2 step: alerts registered under the current
+/// layout, with both owners' counters rewound to the legacy key. The alerts
+/// span two migrate pages (`MAX_PRUNE_PER_CALL` = 50), so the step must run
+/// for every ID in each window and resume from the on-chain cursor.
+#[test]
+fn test_migrate_v1_to_v2_rebuilds_legacy_owner_counters() {
+    let (env, admin, client) = setup();
+    let owner_a = Address::generate(&env);
+    let owner_b = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    // IDs 0..52 belong to owner_a, 52..55 to owner_b.
+    for _ in 0..52u32 {
+        client.register_alert(
+            &owner_a,
+            &target,
+            &str(&env, "A"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+    }
+    for _ in 0..3u32 {
+        client.register_alert(
+            &owner_b,
+            &target,
+            &str(&env, "B"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+    }
+
+    // Seed the old layout: counters only under the legacy key.
+    env.as_contract(&client.address, || {
+        let storage = env.storage().persistent();
+        storage.remove(&crate::DataKey::OwnerLiveCount(owner_a.clone()));
+        storage.remove(&crate::DataKey::OwnerLiveCount(owner_b.clone()));
+        storage.set(&LegacyDataKey::OwnerActiveCount(owner_a.clone()), &52u32);
+        storage.set(&LegacyDataKey::OwnerActiveCount(owner_b.clone()), &3u32);
+    });
+
+    // First page covers IDs 0..50: owner_a is rebuilt, owner_b is not yet reached.
+    assert_eq!(client.migrate(&admin, &1, &2, &0u64), 50u64);
+    assert_eq!(client.get_schema_version(), 1);
+    env.as_contract(&client.address, || {
+        let storage = env.storage().persistent();
+        assert!(!storage.has(&LegacyDataKey::OwnerActiveCount(owner_a.clone())));
+        assert!(storage.has(&LegacyDataKey::OwnerActiveCount(owner_b.clone())));
+    });
+
+    // Second page covers IDs 50..55 and commits the version.
+    assert_eq!(client.migrate(&admin, &1, &2, &50u64), 0u64);
+    assert_eq!(client.get_schema_version(), 2);
+    env.as_contract(&client.address, || {
+        let storage = env.storage().persistent();
+        assert!(!storage.has(&LegacyDataKey::OwnerActiveCount(owner_b.clone())));
+        assert_eq!(
+            storage.get::<_, u32>(&crate::DataKey::OwnerLiveCount(owner_a.clone())),
+            Some(52)
+        );
+        assert_eq!(
+            storage.get::<_, u32>(&crate::DataKey::OwnerLiveCount(owner_b.clone())),
+            Some(3)
+        );
+    });
+    assert_eq!(client.get_non_removed_alert_count(&owner_a), 52);
+    assert_eq!(client.get_non_removed_alert_count(&owner_b), 3);
+}
+
+/// Unregistered `(from, to)` pairs are rejected before any cursor is stored,
+/// so a version can never be committed without its step.
+#[test]
+fn test_migrate_rejects_unregistered_step() {
+    let (_env, admin, client) = setup();
+    let result = client.try_migrate(&admin, &1, &3, &0u64);
+    assert_eq!(result, Err(Ok(ContractError::InvalidSchemaVersion)));
+    assert_eq!(client.get_schema_version(), 1);
+}
+
 /// Remaining TTL of each entry an alert depends on, in the order
 /// `Alert`, `AlertActive`, `OwnerIndex`, `OwnerLiveCount`, `ContractIndex`.
 fn alert_entry_ttls(
