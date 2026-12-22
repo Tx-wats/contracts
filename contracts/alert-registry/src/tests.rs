@@ -409,7 +409,7 @@ fn test_admin_remove_any_alert() {
         &vec![&env, str(&env, "rule:mint")],
     );
 
-    client.remove_alert_by_admin(&admin, &id);
+    client.remove_alert_by_admin(&admin, &id, &1u32);
     assert!(client.get_alert(&owner, &id).is_none());
 }
 
@@ -492,7 +492,7 @@ fn test_admin_transfer_admin() {
         &hash64(&env),
         &vec![&env, str(&env, "rule:transfer")],
     );
-    client.remove_alert_by_admin(&new_admin, &id);
+    client.remove_alert_by_admin(&new_admin, &id, &1u32);
 }
 
 #[test]
@@ -2793,7 +2793,7 @@ fn test_updated_ledger_tracked_on_all_mutations() {
 
     // deactivate_alert_by_admin
     env.ledger().with_mut(|li| li.sequence_number = 110);
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert_eq!(
         client.get_alert(&new_owner, &id).unwrap().updated_ledger,
         110
@@ -3002,7 +3002,7 @@ fn test_deactivate_alert_by_admin_success() {
         &vec![&env, str(&env, "rule:transfer")],
     );
 
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
 
     // Record still exists (not deleted) but is inactive.
     let cfg = client.get_alert(&id).unwrap();
@@ -3027,7 +3027,7 @@ fn test_deactivate_alert_by_admin_unauthorized() {
 
     assert_eq!(
         client
-            .try_deactivate_alert_by_admin(&attacker, &id)
+            .try_deactivate_alert_by_admin(&attacker, &id, &1u32)
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -3042,7 +3042,7 @@ fn test_deactivate_alert_by_admin_not_found() {
 
     assert_eq!(
         client
-            .try_deactivate_alert_by_admin(&admin, &999u64)
+            .try_deactivate_alert_by_admin(&admin, &999u64, &1u32)
             .unwrap_err()
             .unwrap(),
         ContractError::AlertNotFound
@@ -3063,7 +3063,7 @@ fn test_deactivate_alert_by_admin_emits_event() {
         &vec![&env, str(&env, "rule:transfer")],
     );
 
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(!env.events().all().is_empty());
 }
 
@@ -3085,7 +3085,7 @@ fn test_deactivate_alert_by_admin_is_idempotent() {
         li.timestamp = 1_000;
         li.sequence_number = 10;
     });
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     let first = client.get_alert(&owner, &id).unwrap();
     assert!(!first.active);
@@ -3098,13 +3098,122 @@ fn test_deactivate_alert_by_admin_is_idempotent() {
         li.timestamp = 2_000;
         li.sequence_number = 20;
     });
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     let second = client.get_alert(&owner, &id).unwrap();
     assert!(!second.active);
     assert_eq!(second.updated_at, 1_000);
     assert_eq!(second.updated_ledger, 10);
     assert!(env.events().all().is_empty());
+}
+
+// ── Issue #738 — reason codes for admin suspension and removal ──────────
+
+/// Data payload of the most recent event whose second topic is `topic`.
+fn last_event_data(env: &Env, topic: Symbol) -> soroban_sdk::Val {
+    use soroban_sdk::testutils::Events as _;
+
+    let event = env
+        .events()
+        .all()
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics.len() == 2 && Symbol::from_val(env, &topics.get(1).unwrap()) == topic
+        })
+        .expect("event must be emitted");
+    let (_, _, data) = event;
+    data
+}
+
+#[test]
+fn test_deactivate_alert_by_admin_records_and_emits_reason() {
+    use soroban_sdk::symbol_short;
+
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert_eq!(client.get_alert_status(&owner, &id).unwrap().suspension_reason, None);
+
+    client.deactivate_alert_by_admin(&admin, &id, &2u32);
+
+    let status = client.get_alert_status(&owner, &id).unwrap();
+    assert!(status.is_suspended);
+    assert_eq!(status.suspension_reason, Some(2u32));
+
+    let data = last_event_data(&env, symbol_short!("admin_off"));
+    let emitted: (u64, Address, u32) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted, (id, admin.clone(), 2u32));
+
+    // Lifting the suspension clears the recorded reason.
+    client.unlock_alert_by_admin(&admin, &id);
+    let status = client.get_alert_status(&owner, &id).unwrap();
+    assert!(!status.is_suspended);
+    assert_eq!(status.suspension_reason, None);
+}
+
+#[test]
+fn test_remove_alert_by_admin_emits_reason() {
+    use soroban_sdk::symbol_short;
+
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    client.remove_alert_by_admin(&admin, &id, &4u32);
+
+    let data = last_event_data(&env, symbol_short!("admin_rm"));
+    let emitted: (u64, Address, u32) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted, (id, admin.clone(), 4u32));
+}
+
+#[test]
+fn test_admin_reason_codes_outside_range_are_rejected() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    for reason in [0u32, MAX_ADMIN_REASON_CODE + 1] {
+        assert_eq!(
+            client
+                .try_deactivate_alert_by_admin(&admin, &id, &reason)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::InvalidAdminReason
+        );
+        assert_eq!(
+            client
+                .try_remove_alert_by_admin(&admin, &id, &reason)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::InvalidAdminReason
+        );
+    }
+
+    // Rejected calls change nothing.
+    assert_eq!(client.get_alert_active(&id), Some(true));
+    assert!(!client.is_alert_suspended(&id));
 }
 
 // ── Issue #37 — batch_register_alert / batch_remove_alert ───────────────
@@ -4834,7 +4943,7 @@ fn test_old_admin_rejected_for_remove_alert_by_admin() {
     // old admin can no longer perform admin actions
     assert_eq!(
         client
-            .try_remove_alert_by_admin(&admin, &id)
+            .try_remove_alert_by_admin(&admin, &id, &1u32)
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -5295,7 +5404,7 @@ fn test_remove_alert_by_admin_requires_auth() {
         &vec![&env, str(&env, "rule:transfer")],
     );
     env.set_auths(&[]);
-    client.remove_alert_by_admin(&admin, &id);
+    client.remove_alert_by_admin(&admin, &id, &1u32);
 }
 
 #[test]
@@ -6937,7 +7046,7 @@ fn test_guardian_pause_blocks_mutations() {
         &vec![&env, str(&env, "rule:transfer")],
     );
     alert_client.propose_alert_transfer(&owner, &id, &new_owner);
-    alert_client.deactivate_alert_by_admin(&admin, &id);
+    alert_client.deactivate_alert_by_admin(&admin, &id, &1u32);
 
     // No querier argument and no watcher registration needed.
     let pending = alert_client.get_pending_alert_transfer(&id).unwrap();

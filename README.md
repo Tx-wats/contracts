@@ -383,7 +383,8 @@ stellar contract invoke \
   --network testnet \
   -- remove_alert_by_admin \
   --admin <ADMIN_ADDRESS> \
-  --config_id 1
+  --config_id 1 \
+  --reason 1
 ```
 
 **Alert Queries & Inspection:**

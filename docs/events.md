@@ -294,9 +294,27 @@ reactivate it until an admin lifts the suspension.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("admin_off")` |
-| Data | `(id: u64, admin: Address)` |
+| Data | `(id: u64, admin: Address, reason: u32)` |
+
+`reason` is the admin's reason code, `1`–`4` (#738).
 
 **Status:** ✅ implemented (`deactivate_alert_by_admin`)
+
+---
+
+### `alert.admin_rm`
+
+Emitted, after `alert.remove`, when an admin removes an alert with `remove_alert_by_admin`. Owner removals emit only `alert.remove`.
+
+| Field | Value |
+|---|---|
+| Topic 0 | `Symbol("alert")` |
+| Topic 1 | `Symbol("admin_rm")` |
+| Data | `(id: u64, admin: Address, reason: u32)` |
+
+`reason` is the admin's reason code, `1`–`4` (#738).
+
+**Status:** ✅ implemented (`remove_alert_by_admin`)
 
 ---
 

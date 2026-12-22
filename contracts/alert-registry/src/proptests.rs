@@ -541,7 +541,7 @@ fn run_state_machine(actions: Vec<AlertAction>) {
                 if let Some(id) = select_id(alert_selector, &model_alerts) {
                     let alert = model_alerts.get_mut(&id).unwrap();
 
-                    let res = client.try_remove_alert_by_admin(&admin, &id);
+                    let res = client.try_remove_alert_by_admin(&admin, &id, &1u32);
                     if alert.removed {
                         assert_eq!(res.unwrap_err().unwrap(), ContractError::AlertNotFound);
                     } else {

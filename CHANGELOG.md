@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — admin suspension and removal take a reason code (#738)
+
+- **Breaking:** `deactivate_alert_by_admin(admin, config_id, reason)` and
+  `remove_alert_by_admin(admin, config_id, reason)` take a `reason: u32` in
+  `1..=MAX_ADMIN_REASON_CODE` (4): `1` spam, `2` abuse, `3` policy violation,
+  `4` other. Anything else returns the new `InvalidAdminReason` (37).
+- `alert.admin_off` data is now `(id, admin, reason)`. Admin removal additionally
+  emits `alert.admin_rm` with `(id, admin, reason)`, after the unchanged `alert.remove`.
+- `AlertStatus` has a new `suspension_reason: Option<u32>` field. It is `None` for
+  suspensions made before this change. Unlocking clears it.
+
 ### Changed — webhook rotation events carry the hash (#745)
 
 - `alert.webhook`, `alert.wh_prop` and `alert.wh_conf` now lead with a schema

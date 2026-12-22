@@ -85,7 +85,7 @@ The bindings provide TypeScript types and methods for all AlertRegistry contract
 - `set_per_owner_alert_limit` - Set per-owner alert limit (admin only)
 - `set_per_contract_alert_limit` - Set per-contract alert limit (admin only)
 - `set_global_alert_limit` - Set the global ceiling on total alerts ever registered (admin only)
-- `remove_alert_by_admin` - Remove any alert (admin only)
+- `remove_alert_by_admin` - Remove any alert with a reason code `1`–`4` (admin only)
 
 ### Read Methods
 - `get_alert` - Get a single alert by ID (requires `querier`; gated when a `WatcherRegistry` is configured)
