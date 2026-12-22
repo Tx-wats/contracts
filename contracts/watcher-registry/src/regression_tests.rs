@@ -1221,3 +1221,50 @@ fn test_schema_version_and_migrate_validation() {
     );
     assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION + 1);
 }
+
+/// Regression test for #755: every admin handover path (direct transfer,
+/// accepted two-step transfer, and timelocked transfer) must clear the guardian
+/// so the new admin does not inherit it, and emit `admin.guardian` with `None`.
+#[test]
+fn test_regression_admin_handover_clears_guardian() {
+    use soroban_sdk::testutils::Ledger as _;
+
+    let admin_topic = soroban_sdk::symbol_short!("admin");
+    let guardian_topic = soroban_sdk::symbol_short!("guardian");
+
+    // Direct transfer.
+    let (env, admin, client) = setup();
+    let guardian = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+    client.set_guardian(&admin, &Some(guardian.clone()));
+    let before = count_events(&env, &admin_topic, &guardian_topic);
+    client.transfer_admin(&admin, &new_admin);
+    assert!(client.try_get_guardian().is_err());
+    assert_eq!(count_events(&env, &admin_topic, &guardian_topic), before + 1);
+    assert!(client.try_pause(&guardian).is_err());
+
+    // Accepted two-step transfer.
+    let (env, admin, client) = setup();
+    let guardian = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+    client.set_guardian(&admin, &Some(guardian.clone()));
+    client.propose_admin_transfer(&admin, &new_admin);
+    let before = count_events(&env, &admin_topic, &guardian_topic);
+    client.accept_admin_transfer(&new_admin);
+    assert!(client.try_get_guardian().is_err());
+    assert_eq!(count_events(&env, &admin_topic, &guardian_topic), before + 1);
+
+    // Timelocked transfer executed after the delay.
+    let (env, admin, client) = setup();
+    let guardian = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+    client.set_guardian(&admin, &Some(guardian.clone()));
+    client.set_timelock_delay(&admin, &10);
+    client.propose_admin_action(&admin, &AdminAction::TransferAdmin(new_admin.clone()));
+    env.ledger().with_mut(|li| li.sequence_number += 11);
+    let before = count_events(&env, &admin_topic, &guardian_topic);
+    client.execute_admin_action(&admin);
+    assert!(client.is_admin(&new_admin));
+    assert!(client.try_get_guardian().is_err());
+    assert_eq!(count_events(&env, &admin_topic, &guardian_topic), before + 1);
+}

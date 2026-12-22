@@ -580,7 +580,7 @@ impl WatcherRegistry {
         Self::assert_timelock_disabled(&env)?;
         Self::assert_not_paused(&env)?;
 
-        Self::do_transfer_admin(&env, new_admin);
+        Self::do_transfer_admin(&env, admin, new_admin);
 
         Ok(())
     }
@@ -624,7 +624,7 @@ impl WatcherRegistry {
             .instance()
             .remove(&DataKey::PendingAdminTransfer);
 
-        Self::do_transfer_admin(&env, new_admin);
+        Self::do_transfer_admin(&env, proposer, new_admin);
 
         Ok(())
     }
@@ -1739,7 +1739,7 @@ impl WatcherRegistry {
         match pending.action {
             AdminAction::AddAdmin(new_admin) => Self::do_add_admin(&env, &caller, new_admin)?,
             AdminAction::TransferAdmin(new_admin) => {
-                Self::do_transfer_admin(&env, new_admin);
+                Self::do_transfer_admin(&env, caller.clone(), new_admin);
             }
             AdminAction::SetTimelockDelay(delay) => {
                 if delay > MAX_TIMELOCK_DELAY {
@@ -1857,13 +1857,27 @@ impl WatcherRegistry {
     /// [`WatcherRegistry::transfer_admin`] or `execute_admin_action`'s
     /// `TransferAdmin` arm) would remain acceptable afterwards and could
     /// overturn the admin set this call just established.
-    fn do_transfer_admin(env: &Env, new_admin: Address) {
+    ///
+    /// Clears the guardian too, so the new admin set does not inherit a
+    /// guardian chosen by the previous (possibly compromised) keys. Emits
+    /// `("admin", "guardian")` with `None` when one was cleared, mirroring
+    /// `AlertRegistry`'s admin handover. `actor` is the address that authorized
+    /// the handover and is recorded in that event.
+    fn do_transfer_admin(env: &Env, actor: Address, new_admin: Address) {
         let old_admins = Self::load_admins(env);
         let new_admins: Vec<Address> = vec![env, new_admin.clone()];
         env.storage().instance().set(&DataKey::Admins, &new_admins);
         env.storage()
             .instance()
             .remove(&DataKey::PendingAdminTransfer);
+
+        if env.storage().instance().has(&DataKey::Guardian) {
+            env.storage().instance().remove(&DataKey::Guardian);
+            env.events().publish(
+                (symbol_short!("admin"), symbol_short!("guardian")),
+                (actor, Option::<Address>::None),
+            );
+        }
 
         env.events().publish(
             (symbol_short!("admin"), symbol_short!("transfer")),
