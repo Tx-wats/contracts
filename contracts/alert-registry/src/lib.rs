@@ -3983,6 +3983,12 @@ impl AlertRegistry {
     /// below [`AlertRegistry::get_min_sync_ledger`]: tombstones in that window
     /// may have expired, so the caller must resync from `since_ledger = 0`.
     ///
+    /// # Snooze and expiry
+    /// A snooze elapsing or an expiry passing does not change `updated_ledger`,
+    /// so this query never reports those transitions. Clients must evaluate
+    /// them locally; see [`AlertRegistry::get_alerts_modified_since_ledger_with_sync_state`],
+    /// which returns the absolute deadlines needed for that evaluation.
+    ///
     /// # Note
     /// The scan cost of a single call is bounded by `limit`, not by the total
     /// size of the registry, so callers should page through with a bounded
@@ -4007,6 +4013,18 @@ impl AlertRegistry {
     /// whether each alert is suspended, its snooze deadline, and its expiry deadline.
     /// This avoids three extra calls per alert for watchers deciding whether to fire.
     /// Returns [`ContractError::FullResyncRequired`] under the same condition.
+    ///
+    /// # Client-side evaluation
+    /// `snoozed_until_ledger` and `expires_at_ledger` are absolute ledger
+    /// sequences, not flags. An alert is active at ledger `L` when all of:
+    /// - `config.active` is `true` and `is_suspended` is `false`;
+    /// - `snoozed_until_ledger` is `None` or `<= L` (snoozed while `L < until`);
+    /// - `expires_at_ledger` is `None` or `> L` (expired once `L >= expiry`).
+    ///
+    /// Snooze end and expiry happen at those ledgers without changing
+    /// `updated_ledger`, so a client must re-evaluate at those ledgers rather
+    /// than waiting for the alert to reappear in a sync result. Deadlines already
+    /// in the past are returned as stored and must be compared to `L`.
     pub fn get_alerts_modified_since_ledger_with_sync_state(
         env: Env,
         since_ledger: u32,
