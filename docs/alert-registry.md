@@ -1418,6 +1418,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `NoopWebhookRotation` | 23 | `propose_webhook` called with a hash that is already live or already pending |
 | `InvalidTtl` | 26 | `bump_alert` called with a TTL below `DEFAULT_TTL`, or `renew_alert_ttl_for` called with a TTL outside `DEFAULT_TTL..=MAX_TTL` |
 | `AdminTransferExpired` | 34 | `accept_admin_transfer` called after the proposal's `ADMIN_TRANSFER_EXPIRY_LEDGERS` (120,960 ledgers) have elapsed |
+| `IndexFull` | 37 | `register_alert`, `accept_alert_transfer`, or retarget would grow the owner's or target contract's index past `MAX_INDEX_ENTRIES` (4,096). Call `prune_owner_index` or `prune_contract_index` to drop expired IDs |
 
 ---
 

@@ -289,6 +289,19 @@ pub const MAX_TAG_LEN: u32 = 32;
 /// [`AlertRegistry::remove_all_alerts`] call (#398).
 pub const MAX_REMOVALS_PER_CALL: u32 = 50;
 
+/// Maximum number of alert IDs held by one [`DataKey::OwnerIndex`] or
+/// [`DataKey::ContractIndex`] entry. Registrations, transfers and retargets
+/// that would grow an index past this are rejected with
+/// [`ContractError::IndexFull`]; call `prune_owner_index` or
+/// `prune_contract_index` to drop expired IDs.
+///
+/// Each index is a single persistent `Vec<u64>` entry. A `u64` element encodes
+/// as an `ScVal` (4-byte discriminant + 8-byte value) = 12 bytes, so the
+/// default 64 KiB contract-data entry limit fits about 5,460 IDs before the key
+/// and entry overhead are counted. `4_096` IDs is about 48 KiB, leaving headroom
+/// for those fixed costs.
+pub const MAX_INDEX_ENTRIES: u32 = 4_096;
+
 /// Errors returned by `AlertRegistry` entry points.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -413,6 +426,9 @@ pub enum ContractError {
     /// Returned by `set_alert_expiry` when `active_until_ledger` is at or before
     /// the current ledger sequence (instantly expired).
     InvalidAlertExpiry = 34,
+    /// Returned when adding an alert would grow the owner's or target
+    /// contract's index past [`MAX_INDEX_ENTRIES`].
+    IndexFull = 37,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -1661,6 +1677,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::InvalidWebhookHash`] if `webhook_hash` is the all-zero digest.
     /// Returns [`ContractError::InvalidRuleDescriptor`] if a rule is not a recognised descriptor.
     /// Returns [`ContractError::DuplicateRule`] if the same rule descriptor appears more than once.
+    /// Returns [`ContractError::IndexFull`] if the owner or target contract already has [`MAX_INDEX_ENTRIES`] alerts indexed.
     pub fn register_alert(
         env: Env,
         owner: Address,
@@ -4863,6 +4880,9 @@ impl AlertRegistry {
     /// Append `id` to the owner's index and persist it with a refreshed TTL.
     fn push_owner_index(env: &Env, owner: &Address, id: u64) -> Result<(), ContractError> {
         let mut ids = Self::owner_index(env, owner);
+        if ids.len() >= MAX_INDEX_ENTRIES {
+            return Err(ContractError::IndexFull);
+        }
         for i in 0..ids.len() {
             if ids.get(i).unwrap() == id {
                 return Err(ContractError::DuplicateAlertId);
@@ -4888,6 +4908,9 @@ impl AlertRegistry {
     /// Append `id` to the contract's index and persist it with a refreshed TTL.
     fn push_contract_index(env: &Env, target: &Address, id: u64) -> Result<(), ContractError> {
         let mut ids = Self::contract_index(env, target);
+        if ids.len() >= MAX_INDEX_ENTRIES {
+            return Err(ContractError::IndexFull);
+        }
         for i in 0..ids.len() {
             if ids.get(i).unwrap() == id {
                 return Err(ContractError::DuplicateAlertId);

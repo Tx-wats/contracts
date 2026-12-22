@@ -3842,6 +3842,89 @@ fn test_get_alerts_by_ids_rejects_input_above_max_page_size() {
     );
 }
 
+// Index entries are hard-capped at MAX_INDEX_ENTRIES so the single Vec<u64>
+// entry stays under the ledger entry size limit (#732). Seed the index directly
+// rather than registering thousands of alerts.
+fn seed_index(env: &Env, contract_id: &Address, key: DataKey, len: u32) {
+    let mut ids: Vec<u64> = vec![env];
+    for i in 0..len {
+        ids.push_back(1_000 + u64::from(i));
+    }
+    env.as_contract(contract_id, || {
+        env.storage().persistent().set(&key, &ids);
+    });
+}
+
+#[test]
+fn test_owner_index_cap_rejects_registration_at_max_index_entries() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(AlertRegistry, (&admin,));
+    let client = AlertRegistryClient::new(&env, &contract_id);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+
+    // One slot left: the registration fills the index exactly to the cap.
+    seed_index(
+        &env,
+        &contract_id,
+        DataKey::OwnerIndex(owner.clone()),
+        MAX_INDEX_ENTRIES - 1,
+    );
+    client.register_alert(&owner, &target, &str(&env, "last"), &hash64(&env), &rules);
+
+    // At the cap: the next registration is rejected and the index is unchanged.
+    assert_eq!(
+        client
+            .try_register_alert(&owner, &target, &str(&env, "over"), &hash64(&env), &rules)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::IndexFull
+    );
+    let len = env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .get::<DataKey, Vec<u64>>(&DataKey::OwnerIndex(owner.clone()))
+            .unwrap()
+            .len()
+    });
+    assert_eq!(len, MAX_INDEX_ENTRIES);
+}
+
+#[test]
+fn test_contract_index_cap_rejects_registration_at_max_index_entries() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(AlertRegistry, (&admin,));
+    let client = AlertRegistryClient::new(&env, &contract_id);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    seed_index(
+        &env,
+        &contract_id,
+        DataKey::ContractIndex(target.clone()),
+        MAX_INDEX_ENTRIES,
+    );
+
+    assert_eq!(
+        client
+            .try_register_alert(
+                &owner,
+                &target,
+                &str(&env, "over"),
+                &hash64(&env),
+                &vec![&env, str(&env, "rule:transfer")],
+            )
+            .unwrap_err()
+            .unwrap(),
+        ContractError::IndexFull
+    );
+}
+
 #[test]
 fn test_list_getters_pair_ids_with_configs_after_gaps() {
     let (env, admin, client) = setup();

@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
 ### Added
 
+- **Index cap.** `OwnerIndex` and `ContractIndex` entries are capped at
+  `MAX_INDEX_ENTRIES` (4,096) IDs so each single `Vec<u64>` stays under the
+  ledger entry size limit. Registrations, transfers and retargets past the cap
+  fail with the new `ContractError::IndexFull` (code 37).
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach
   up to `MAX_TAGS_PER_ALERT` (8) tags to an alert, each 1 to `MAX_TAG_LEN` (32)
   bytes. `get_alert_tags(config_id)` returns them, or an empty vec if none were set.
