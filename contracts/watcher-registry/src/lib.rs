@@ -1319,7 +1319,6 @@ impl WatcherRegistry {
     /// Emits `("admin", "pause")` with data `(caller: Address,)`.
     pub fn pause(env: Env, caller: Address) -> Result<(), ContractError> {
         caller.require_auth();
-        Self::assert_admin(&env, &caller)?;
         // Idempotent: a redundant pause is a no-op that emits no event, so a
         // repeated pause call cannot duplicate or reshape the public event.
         Self::assert_admin_or_guardian(&env, &caller)?;
@@ -4121,6 +4120,29 @@ mod tests {
         // An admin can still unpause.
         client.unpause(&admin);
         assert!(!client.is_paused());
+    }
+
+    // 42f-2. #752 — the guardian can pause when it is the only signer.
+    #[test]
+    fn test_guardian_only_signature_can_pause() {
+        use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+
+        let (env, admin, client) = setup();
+        let guardian = Address::generate(&env);
+        client.set_guardian(&admin, &Some(guardian.clone()));
+
+        // Only the guardian authorizes this call; the admin does not sign.
+        env.mock_auths(&[MockAuth {
+            address: &guardian,
+            invoke: &MockAuthInvoke {
+                contract_id: &client.address,
+                function_name: "pause",
+                args: (&guardian,),
+                sub_invokes: &[],
+            },
+        }]);
+        client.pause(&guardian);
+        assert!(client.is_paused());
     }
 
     // 42g. #601 — a non-guardian, non-admin cannot pause.
