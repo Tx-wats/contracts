@@ -815,6 +815,7 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
+    /// Returns [`ContractError::InvalidTransferRecipient`] if `new_admin` is the current admin.
     pub fn transfer_admin(
         env: Env,
         admin: Address,
@@ -823,6 +824,10 @@ impl AlertRegistry {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
         Self::assert_not_paused(&env)?;
+        // Self-transfer is rejected here too, so a no-op handover cannot clear the guardian.
+        if new_admin == admin {
+            return Err(ContractError::InvalidTransferRecipient);
+        }
         env.storage()
             .instance()
             .set(&instance_key::ADMIN, &new_admin);
@@ -875,6 +880,7 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if `admin` is not the current admin.
+    /// Returns [`ContractError::InvalidTransferRecipient`] if `new_admin` is the current admin.
     ///
     /// # Events
     /// Emits `(Symbol("admin"), Symbol("propose"))` with data
@@ -887,6 +893,11 @@ impl AlertRegistry {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
         Self::assert_not_paused(&env)?;
+        // Proposing a transfer to the current admin is a meaningless pending state
+        // that would clear the guardian on acceptance. Mirrors WatcherRegistry.
+        if new_admin == admin {
+            return Err(ContractError::InvalidTransferRecipient);
+        }
 
         let expires_at_ledger = env
             .ledger()

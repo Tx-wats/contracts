@@ -2206,6 +2206,36 @@ fn test_regression_transfer_admin_clears_pending_admin_transfer() {
     assert_eq!(client.get_admin(), admin_c);
 }
 
+/// Self-transfer to the current admin must be rejected on both transfer paths
+/// without touching the pending proposal or the guardian.
+#[test]
+fn test_regression_admin_transfer_rejects_self() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    client.initialize(&admin);
+    client.set_guardian(&admin, &guardian);
+
+    assert_eq!(
+        client
+            .try_propose_admin_transfer(&admin, &admin)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::InvalidTransferRecipient
+    );
+    assert_eq!(
+        client
+            .try_transfer_admin(&admin, &admin)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::InvalidTransferRecipient
+    );
+
+    assert!(client.get_pending_admin_transfer().is_none());
+    assert_eq!(client.get_admin(), admin);
+    assert_eq!(client.get_guardian(), Some(guardian));
+}
+
 /// Regression test for #364 / fix for #580: `deactivate_all_alerts` must
 /// not scan beyond one window per call.  Previously the loop kept advancing
 /// windows until it found an active alert, which could scan the whole index.
