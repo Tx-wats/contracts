@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed — alert-registry error-code collisions
 
+### Fixed — alert-registry shared tag index griefing
+
+- **Tag index scoped per owner.** `DataKey::TagIndex` is keyed by `(owner, tag)` and
+  capped at `MAX_INDEX_ENTRIES`, so one owner filling a common tag can no longer make
+  `set_alert_tags` fail for everyone else. `get_alert_ids_by_tag` now takes an `owner`
+  argument. Legacy global entries are not read; owners re-apply tags to rebuild them.
+
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
 ### Added
 

@@ -3925,6 +3925,53 @@ fn test_contract_index_cap_rejects_registration_at_max_index_entries() {
     );
 }
 
+// Tag indexes are scoped per owner (#729): one owner filling a common tag to
+// MAX_INDEX_ENTRIES must not make set_alert_tags fail for any other owner.
+#[test]
+fn test_full_tag_index_for_one_owner_does_not_block_another() {
+    let (env, _admin, client) = setup();
+    let contract_id = client.address.clone();
+    let attacker = Address::generate(&env);
+    let victim = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+    let common = str(&env, "common");
+
+    // The attacker's entry for "common" is already at the cap.
+    seed_index(
+        &env,
+        &contract_id,
+        DataKey::TagIndex(attacker.clone(), common.clone()),
+        MAX_INDEX_ENTRIES,
+    );
+
+    // The attacker's own alert cannot take the tag any more.
+    let attacker_id = client.register_alert(
+        &attacker,
+        &target,
+        &str(&env, "attacker"),
+        &hash64(&env),
+        &rules,
+    );
+    assert_eq!(
+        client
+            .try_set_alert_tags(&attacker, &attacker_id, &vec![&env, common.clone()])
+            .unwrap_err()
+            .unwrap(),
+        ContractError::IndexFull
+    );
+
+    // The victim's index for the same tag is separate, so tagging succeeds.
+    let victim_id =
+        client.register_alert(&victim, &target, &str(&env, "victim"), &hash64(&env), &rules);
+    client.set_alert_tags(&victim, &victim_id, &vec![&env, common.clone()]);
+    assert_eq!(
+        client.get_alert_ids_by_tag(&victim, &common),
+        vec![&env, victim_id]
+    );
+    assert_eq!(client.get_alert_ids_by_tag(&attacker, &common).len(), MAX_INDEX_ENTRIES);
+}
+
 #[test]
 fn test_list_getters_pair_ids_with_configs_after_gaps() {
     let (env, admin, client) = setup();
