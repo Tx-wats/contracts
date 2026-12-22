@@ -418,6 +418,10 @@ pub enum ContractError {
     /// Returned by `set_alert_expiry` when `active_until_ledger` is at or before
     /// the current ledger sequence (instantly expired).
     InvalidAlertExpiry = 34,
+    /// Returned by `confirm_webhook` when `expected_hash` does not match the
+    /// currently staged webhook hash, meaning the pending rotation was replaced
+    /// after the signer reviewed it. Nothing is promoted.
+    WebhookHashMismatch = 37,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -2157,6 +2161,11 @@ impl AlertRegistry {
 
     /// Promote the staged webhook hash to the live one, completing a rotation.
     ///
+    /// `expected_hash` must equal the currently staged hash. The signer reviews
+    /// a specific proposal, so if the staged hash was replaced since then (e.g.
+    /// a re-proposal raced this call) the confirmation is rejected rather than
+    /// promoting a hash the signer never reviewed.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `caller`, who must be the
     /// alert owner.
@@ -2164,6 +2173,8 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::NoPendingWebhook`] if no rotation is in
     /// progress.
+    /// Returns [`ContractError::WebhookHashMismatch`] if `expected_hash` is not
+    /// the staged hash.
     /// Returns [`ContractError::AlertNotFound`] if `config_id` does not exist.
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the owner.
     /// Returns [`ContractError::WebhookProposalExpired`] if the proposal is
@@ -2171,7 +2182,12 @@ impl AlertRegistry {
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("wh_conf"))` with data `(id: u64, caller: Address)`.
-    pub fn confirm_webhook(env: Env, caller: Address, config_id: u64) -> Result<(), ContractError> {
+    pub fn confirm_webhook(
+        env: Env,
+        caller: Address,
+        config_id: u64,
+        expected_hash: BytesN<32>,
+    ) -> Result<(), ContractError> {
         caller.require_auth();
         Self::assert_not_paused(&env)?;
 
@@ -2187,6 +2203,10 @@ impl AlertRegistry {
             .pending_webhook_hash
             .clone()
             .ok_or(ContractError::NoPendingWebhook)?;
+
+        if pending != expected_hash {
+            return Err(ContractError::WebhookHashMismatch);
+        }
 
         // Reject proposals older than the expiry window (or with no recorded
         // proposal ledger, e.g. staged before this check existed).
@@ -7765,7 +7785,7 @@ mod tests_legacy {
         );
         client.propose_webhook(&owner, &id, &hash64c(&env, 'p'));
         env.set_auths(&[]);
-        client.confirm_webhook(&owner, &id);
+        client.confirm_webhook(&owner, &id, &hash64c(&env, 'p'));
     }
 
     #[test]

@@ -1580,7 +1580,12 @@ fn test_confirm_webhook_promotes_pending_hash() {
 
     client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
 
-    assert_eq!(client.try_confirm_webhook(&owner, &id).unwrap(), Ok(()));
+    assert_eq!(
+        client
+            .try_confirm_webhook(&owner, &id, &hash64c(&env, 'b'))
+            .unwrap(),
+        Ok(())
+    );
 
     let cfg = client.get_alert(&owner, &id).unwrap();
     // Live hash must now be the new one
@@ -1606,7 +1611,7 @@ fn test_confirm_webhook_no_pending_returns_error() {
 
     assert_eq!(
         client
-            .try_confirm_webhook(&owner, &id)
+            .try_confirm_webhook(&owner, &id, &hash64(&env))
             .unwrap_err()
             .unwrap(),
         ContractError::NoPendingWebhook
@@ -1658,7 +1663,7 @@ fn test_confirm_webhook_unauthorized() {
 
     assert_eq!(
         client
-            .try_confirm_webhook(&attacker, &id)
+            .try_confirm_webhook(&attacker, &id, &hash64c(&env, 'b'))
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -1688,7 +1693,7 @@ fn test_confirm_webhook_not_found() {
 
     assert_eq!(
         client
-            .try_confirm_webhook(&caller, &999u64)
+            .try_confirm_webhook(&caller, &999u64, &hash64(&env))
             .unwrap_err()
             .unwrap(),
         ContractError::AlertNotFound
@@ -1792,14 +1797,14 @@ fn test_webhook_rotation_full_cycle() {
 
     // First rotation
     client.propose_webhook(&owner, &id, &hash64c(&env, 'q'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'q'));
     let cfg = client.get_alert(&owner, &id).unwrap();
     assert_eq!(cfg.webhook_hash, hash64c(&env, 'q'));
     assert!(cfg.pending_webhook_hash.is_none());
 
     // Second rotation
     client.propose_webhook(&owner, &id, &hash64c(&env, 'r'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'r'));
     let cfg = client.get_alert(&owner, &id).unwrap();
     assert_eq!(cfg.webhook_hash, hash64c(&env, 'r'));
     assert!(cfg.pending_webhook_hash.is_none());
@@ -1841,9 +1846,49 @@ fn test_confirm_webhook_emits_event() {
     );
 
     client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'b'));
 
     assert!(!env.events().all().is_empty());
+}
+
+// confirm_webhook — a re-proposal that lands after the signer reviewed B is
+// rejected with WebhookHashMismatch, and C is left staged, not promoted
+#[test]
+fn test_confirm_webhook_rejects_hash_replaced_after_review() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64c(&env, 'a'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    // Signer reviews proposal B...
+    client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
+    // ...then a re-proposal of C overwrites it before the confirm executes.
+    client.propose_webhook(&owner, &id, &hash64c(&env, 'c'));
+
+    assert_eq!(
+        client
+            .try_confirm_webhook(&owner, &id, &hash64c(&env, 'b'))
+            .unwrap_err()
+            .unwrap(),
+        ContractError::WebhookHashMismatch
+    );
+    let cfg = client.get_alert(&owner, &id).unwrap();
+    assert_eq!(cfg.webhook_hash, hash64c(&env, 'a'));
+    assert_eq!(cfg.pending_webhook_hash, Some(hash64c(&env, 'c')));
+
+    // Confirming the hash that is actually staged succeeds.
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'c'));
+    assert_eq!(
+        client.get_alert(&owner, &id).unwrap().webhook_hash,
+        hash64c(&env, 'c')
+    );
 }
 
 // update_label emits a label event
@@ -2009,7 +2054,7 @@ fn test_webhook_rotation_refreshes_owner_and_contract_index_ttl() {
     });
 
     client.propose_webhook(&owner, &id, &hash64c(&env, 'z'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'z'));
 
     let owner_ttl = env.as_contract(&client.address, || {
         env.storage()
@@ -2690,7 +2735,7 @@ fn test_updated_ledger_tracked_on_all_mutations() {
 
     // confirm_webhook
     env.ledger().with_mut(|li| li.sequence_number = 60);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'p'));
     assert_eq!(client.get_alert(&owner, &id).unwrap().updated_ledger, 60);
 
     // propose and cancel_webhook_proposal
@@ -5235,7 +5280,7 @@ fn test_confirm_webhook_requires_auth() {
     );
     client.propose_webhook(&owner, &id, &hash64c(&env, 'p'));
     env.set_auths(&[]);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'p'));
 }
 
 #[test]
@@ -6853,7 +6898,7 @@ fn test_confirm_webhook_expires_after_window() {
         .with_mut(|li| li.sequence_number = 100 + WEBHOOK_PROPOSAL_EXPIRY_LEDGERS + 1);
     assert_eq!(
         client
-            .try_confirm_webhook(&owner, &id)
+            .try_confirm_webhook(&owner, &id, &hash64c(&env, 'b'))
             .unwrap_err()
             .unwrap(),
         ContractError::WebhookProposalExpired
@@ -6877,7 +6922,7 @@ fn test_confirm_webhook_succeeds_at_window_boundary() {
 
     env.ledger()
         .with_mut(|li| li.sequence_number = 100 + WEBHOOK_PROPOSAL_EXPIRY_LEDGERS);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'b'));
     assert_eq!(
         client.get_alert(&owner, &id).unwrap().webhook_hash,
         hash64c(&env, 'b')
@@ -6901,7 +6946,7 @@ fn test_reproposing_after_expiry_resets_window() {
     env.ledger()
         .with_mut(|li| li.sequence_number = 100 + WEBHOOK_PROPOSAL_EXPIRY_LEDGERS + 1);
     client.propose_webhook(&owner, &id, &hash64c(&env, 'c'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'c'));
     assert_eq!(
         client.get_alert(&owner, &id).unwrap().webhook_hash,
         hash64c(&env, 'c')

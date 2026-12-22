@@ -329,7 +329,8 @@ stellar contract invoke \
   --network testnet \
   -- confirm_webhook \
   --caller <OWNER_ADDRESS> \
-  --config_id 1
+  --config_id 1 \
+  --expected_hash "<staged-sha256-hash>"
 
 # Renew alert TTL (owner-authenticated, preserves updated_at)
 stellar contract invoke \

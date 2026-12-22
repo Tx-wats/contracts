@@ -764,6 +764,8 @@ Calling `propose_webhook` again before confirming overwrites the previous pendin
 
 Step 2 of the two-step webhook rotation flow. Promotes `pending_webhook_hash` to `webhook_hash` and clears the pending field. Returns `NoPendingWebhook` if no rotation is in progress.
 
+`expected_hash` must equal the staged `pending_webhook_hash` the signer reviewed. If a re-proposal replaced it in the meantime, the call fails with `WebhookHashMismatch` (37) and nothing is promoted. Re-read the alert and confirm the hash that is now staged.
+
 **Requires auth:** `caller` (must match `owner` of the config)
 
 **Parameters**
@@ -772,10 +774,11 @@ Step 2 of the two-step webhook rotation flow. Promotes `pending_webhook_hash` to
 |---|---|---|
 | `caller` | `Address` | Must be the alert owner |
 | `config_id` | `u64` | ID of the alert to confirm rotation for |
+| `expected_hash` | `BytesN<32>` | The staged hash the caller reviewed; must equal `pending_webhook_hash` |
 
 **Returns:** `Result<(), ContractError>`
 
-**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner; `NoPendingWebhook` if no pending hash exists.
+**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner; `NoPendingWebhook` if no pending hash exists; `WebhookHashMismatch` if `expected_hash` is not the staged hash.
 
 **Events:** Emits `(Symbol("alert"), Symbol("wh_conf"))` with data `(id: u64, caller: Address)`.
 

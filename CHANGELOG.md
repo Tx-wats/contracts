@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — alert-registry
+
+- **`confirm_webhook` requires `expected_hash` (#746).** The caller passes the staged
+  hash it reviewed. If a re-proposal replaced it first, the call fails with the new
+  `WebhookHashMismatch` (37) and nothing is promoted. This is a breaking change to the
+  `confirm_webhook` signature.
+
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
