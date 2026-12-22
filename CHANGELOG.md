@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
 ### Added
 
+- **Bulk webhook rotation (#743).** `batch_propose_webhook(caller, rotations)` stages up to
+  `MAX_WEBHOOK_ROTATIONS_PER_CALL` (50) webhook hashes in one call, and
+  `batch_confirm_webhook(caller, rotations)` promotes them. Each entry is `WebhookRotationInput
+  { config_id, webhook_hash }`, and each entry is checked exactly as `propose_webhook` /
+  `confirm_webhook` check it, including the `expected_hash` match on confirmation. The batch is
+  atomic: one failing entry rolls back the whole call. Oversized batches fail with the new
+  `TooManyWebhookRotations` (38).
 - **Per-owner alert limit overrides (#749).** `set_owner_alert_limit(admin, owner, limit)`
   overrides the global per-owner limit for one owner, so a large integrator can be
   raised without raising the limit for everyone. `0` makes that owner unlimited.

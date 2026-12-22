@@ -294,6 +294,10 @@ pub const MAX_TAG_LEN: u32 = 32;
 /// [`AlertRegistry::remove_all_alerts`] call (#398).
 pub const MAX_REMOVALS_PER_CALL: u32 = 50;
 
+/// Maximum number of webhook rotations (propose or confirm) accepted by one
+/// `batch_propose_webhook` or `batch_confirm_webhook` call.
+pub const MAX_WEBHOOK_ROTATIONS_PER_CALL: u32 = 50;
+
 /// Errors returned by `AlertRegistry` entry points.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -422,6 +426,9 @@ pub enum ContractError {
     /// currently staged webhook hash, meaning the pending rotation was replaced
     /// after the signer reviewed it. Nothing is promoted.
     WebhookHashMismatch = 37,
+    /// Returned by `batch_propose_webhook` and `batch_confirm_webhook` when the
+    /// batch holds more than [`MAX_WEBHOOK_ROTATIONS_PER_CALL`] entries.
+    TooManyWebhookRotations = 38,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -504,6 +511,21 @@ pub struct AlertInput {
     pub webhook_hash: BytesN<32>,
     /// Rule identifiers that should trigger the alert.
     pub rules: Vec<String>,
+}
+
+/// One entry for [`AlertRegistry::batch_propose_webhook`] and
+/// [`AlertRegistry::batch_confirm_webhook`].
+///
+/// For a proposal, `webhook_hash` is the new hash to stage. For a confirmation,
+/// it is the staged hash the signer reviewed, as `expected_hash` is in
+/// [`AlertRegistry::confirm_webhook`].
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct WebhookRotationInput {
+    /// ID of the alert whose webhook is being rotated.
+    pub config_id: u64,
+    /// Proposed hash (for proposals) or expected staged hash (for confirmations).
+    pub webhook_hash: BytesN<32>,
 }
 
 /// Comprehensive alert status snapshot including computed active state.
@@ -2122,7 +2144,18 @@ impl AlertRegistry {
     ) -> Result<(), ContractError> {
         caller.require_auth();
         Self::assert_not_paused(&env)?;
+        Self::stage_webhook(env, caller, config_id, webhook_hash)
+    }
 
+    /// Owner check, validation and staging shared by `propose_webhook` and
+    /// `batch_propose_webhook`. The caller must already be authorized and the
+    /// contract must already be checked for pause.
+    fn stage_webhook(
+        env: Env,
+        caller: Address,
+        config_id: u64,
+        webhook_hash: BytesN<32>,
+    ) -> Result<(), ContractError> {
         let mut config: AlertConfig = env
             .storage()
             .persistent()
@@ -2190,7 +2223,18 @@ impl AlertRegistry {
     ) -> Result<(), ContractError> {
         caller.require_auth();
         Self::assert_not_paused(&env)?;
+        Self::promote_webhook(env, caller, config_id, expected_hash)
+    }
 
+    /// Owner check, hash match, expiry check and promotion shared by
+    /// `confirm_webhook` and `batch_confirm_webhook`. The caller must already be
+    /// authorized and the contract must already be checked for pause.
+    fn promote_webhook(
+        env: Env,
+        caller: Address,
+        config_id: u64,
+        expected_hash: BytesN<32>,
+    ) -> Result<(), ContractError> {
         let mut config: AlertConfig = env
             .storage()
             .persistent()
@@ -2293,6 +2337,85 @@ impl AlertRegistry {
             (symbol_short!("alert"), symbol_short!("wh_cancel")),
             (config_id, caller),
         );
+        Ok(())
+    }
+
+    /// Stage replacement webhook hashes for several alerts in one call.
+    ///
+    /// Each entry is processed exactly as [`AlertRegistry::propose_webhook`]:
+    /// live hashes are untouched, and each staged rotation emits its own
+    /// `(Symbol("alert"), Symbol("wh_prop"))` event. Soroban invocations are
+    /// atomic, so if any entry fails, none of the entries are staged.
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `caller`, who must own every
+    /// alert in `rotations`.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::TooManyWebhookRotations`] if `rotations` holds more
+    /// than [`MAX_WEBHOOK_ROTATIONS_PER_CALL`] entries.
+    /// Otherwise returns the errors of [`AlertRegistry::propose_webhook`] for the
+    /// first entry that fails, and the whole batch is rolled back.
+    pub fn batch_propose_webhook(
+        env: Env,
+        caller: Address,
+        rotations: Vec<WebhookRotationInput>,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        Self::assert_not_paused(&env)?;
+        if rotations.len() > MAX_WEBHOOK_ROTATIONS_PER_CALL {
+            return Err(ContractError::TooManyWebhookRotations);
+        }
+        for i in 0..rotations.len() {
+            let rotation = rotations.get(i).unwrap();
+            Self::stage_webhook(
+                env.clone(),
+                caller.clone(),
+                rotation.config_id,
+                rotation.webhook_hash,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Promote staged webhook hashes for several alerts in one call.
+    ///
+    /// Each entry is processed exactly as [`AlertRegistry::confirm_webhook`], so
+    /// every `webhook_hash` must equal that alert's currently staged hash. Any
+    /// mismatch, missing proposal, or expired proposal rolls back the whole batch,
+    /// so no alert is promoted unless every reviewed hash still matches.
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `caller`, who must own every
+    /// alert in `rotations`.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::TooManyWebhookRotations`] if `rotations` holds more
+    /// than [`MAX_WEBHOOK_ROTATIONS_PER_CALL`] entries.
+    /// Otherwise returns the errors of [`AlertRegistry::confirm_webhook`] for the
+    /// first entry that fails, and the whole batch is rolled back.
+    ///
+    /// # Events
+    /// Emits `(Symbol("alert"), Symbol("wh_conf"))` once per promoted alert.
+    pub fn batch_confirm_webhook(
+        env: Env,
+        caller: Address,
+        rotations: Vec<WebhookRotationInput>,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        Self::assert_not_paused(&env)?;
+        if rotations.len() > MAX_WEBHOOK_ROTATIONS_PER_CALL {
+            return Err(ContractError::TooManyWebhookRotations);
+        }
+        for i in 0..rotations.len() {
+            let rotation = rotations.get(i).unwrap();
+            Self::promote_webhook(
+                env.clone(),
+                caller.clone(),
+                rotation.config_id,
+                rotation.webhook_hash,
+            )?;
+        }
         Ok(())
     }
 

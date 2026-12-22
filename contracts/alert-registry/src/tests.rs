@@ -3275,6 +3275,273 @@ fn test_batch_remove_alert_not_found() {
     );
 }
 
+// ── Bulk webhook rotation — batch_propose_webhook / batch_confirm_webhook ──
+
+fn rotation(config_id: u64, webhook_hash: soroban_sdk::BytesN<32>) -> WebhookRotationInput {
+    WebhookRotationInput {
+        config_id,
+        webhook_hash,
+    }
+}
+
+fn register_two_alerts(
+    env: &Env,
+    client: &AlertRegistryClient<'static>,
+    owner: &Address,
+) -> (u64, u64) {
+    let target = Address::generate(env);
+    let id1 = client.register_alert(
+        owner,
+        &target,
+        &str(env, "A"),
+        &hash64c(env, 'a'),
+        &vec![env, str(env, "rule:transfer")],
+    );
+    let id2 = client.register_alert(
+        owner,
+        &target,
+        &str(env, "B"),
+        &hash64c(env, 'a'),
+        &vec![env, str(env, "rule:transfer")],
+    );
+    (id1, id2)
+}
+
+#[test]
+fn test_batch_propose_webhook_stages_all_and_keeps_live_hash() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    client.batch_propose_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+
+    for (id, staged) in [(id1, 'b'), (id2, 'c')] {
+        let cfg = client.get_alert(&owner, &id).unwrap();
+        // Two-phase guarantee: the live hash is untouched until confirmation.
+        assert_eq!(cfg.webhook_hash, hash64c(&env, 'a'));
+        assert_eq!(cfg.pending_webhook_hash, Some(hash64c(&env, staged)));
+    }
+}
+
+#[test]
+fn test_batch_confirm_webhook_promotes_all() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    client.batch_propose_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+    client.batch_confirm_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+
+    let cfg1 = client.get_alert(&owner, &id1).unwrap();
+    assert_eq!(cfg1.webhook_hash, hash64c(&env, 'b'));
+    assert!(cfg1.pending_webhook_hash.is_none());
+    let cfg2 = client.get_alert(&owner, &id2).unwrap();
+    assert_eq!(cfg2.webhook_hash, hash64c(&env, 'c'));
+    assert!(cfg2.pending_webhook_hash.is_none());
+}
+
+#[test]
+fn test_batch_propose_webhook_rolls_back_on_missing_alert() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, _id2) = register_two_alerts(&env, &client, &owner);
+
+    let err = client
+        .try_batch_propose_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(999u64, hash64c(&env, 'c')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::AlertNotFound);
+
+    // The valid first entry must not have been staged.
+    assert!(client
+        .get_alert(&owner, &id1)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+}
+
+#[test]
+fn test_batch_propose_webhook_rolls_back_on_live_hash_noop() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    // Entry 2 proposes the already-live hash, which is rejected as a no-op.
+    let err = client
+        .try_batch_propose_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'a')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::NoopWebhookRotation);
+
+    assert!(client
+        .get_alert(&owner, &id1)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+    assert!(client
+        .get_alert(&owner, &id2)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+}
+
+#[test]
+fn test_batch_propose_webhook_unauthorized_rolls_back() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let attacker = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    let err = client
+        .try_batch_propose_webhook(
+            &attacker,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'c')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::Unauthorized);
+
+    assert!(client
+        .get_alert(&owner, &id1)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+    assert!(client
+        .get_alert(&owner, &id2)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+}
+
+#[test]
+fn test_batch_confirm_webhook_rolls_back_on_hash_mismatch() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    client.batch_propose_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+
+    // Entry 2 expects a hash the signer never reviewed.
+    let err = client
+        .try_batch_confirm_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'x')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::WebhookHashMismatch);
+
+    // Nothing promoted: both rotations are still pending, live hashes unchanged.
+    for (id, staged) in [(id1, 'b'), (id2, 'c')] {
+        let cfg = client.get_alert(&owner, &id).unwrap();
+        assert_eq!(cfg.webhook_hash, hash64c(&env, 'a'));
+        assert_eq!(cfg.pending_webhook_hash, Some(hash64c(&env, staged)));
+    }
+}
+
+#[test]
+fn test_batch_confirm_webhook_rolls_back_when_one_has_no_pending() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    // Only id1 is staged.
+    client.propose_webhook(&owner, &id1, &hash64c(&env, 'b'));
+
+    let err = client
+        .try_batch_confirm_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'c')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::NoPendingWebhook);
+
+    let cfg1 = client.get_alert(&owner, &id1).unwrap();
+    assert_eq!(cfg1.webhook_hash, hash64c(&env, 'a'));
+    assert_eq!(cfg1.pending_webhook_hash, Some(hash64c(&env, 'b')));
+}
+
+#[test]
+fn test_batch_webhook_rotation_rejects_oversized_batch() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+
+    let mut rotations: Vec<WebhookRotationInput> = vec![&env];
+    for i in 0..(MAX_WEBHOOK_ROTATIONS_PER_CALL + 1) {
+        rotations.push_back(rotation(u64::from(i) + 1, hash64c(&env, 'b')));
+    }
+
+    assert_eq!(
+        client
+            .try_batch_propose_webhook(&owner, &rotations)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::TooManyWebhookRotations
+    );
+    assert_eq!(
+        client
+            .try_batch_confirm_webhook(&owner, &rotations)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::TooManyWebhookRotations
+    );
+}
+
 // ── Issue #260 — batch_register_alert with real (non-mocked) auth trees ────
 
 #[test]
