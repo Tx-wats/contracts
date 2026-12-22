@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — paginated tag lookup (#730)
+
+- `get_alert_ids_by_tag_paginated(tag, offset, limit)` returns one page of the alert IDs tagged with `tag`. `limit` is clamped to `MAX_PAGE_SIZE` (100).
+- **Deprecated:** `get_alert_ids_by_tag` returns the whole tag index in one value. It still works and is scheduled for removal in `0.4.0`; migrate to the paginated form.
+
 ### Changed — alert TTL extension allowed while paused (#734)
 
 - `bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for` no longer return

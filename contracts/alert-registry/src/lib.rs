@@ -3144,9 +3144,43 @@ impl AlertRegistry {
     /// [`AlertRegistry::accept_alert_transfer`]), so this never has to scan
     /// every alert. Returns an empty vec if no live alert currently has
     /// `tag`.
+    ///
+    /// **Deprecated since 0.2.0, removal in 0.4.0:** this returns the whole tag
+    /// index in one value. Prefer [`AlertRegistry::get_alert_ids_by_tag_paginated`] (#730).
+    #[deprecated(
+        since = "0.2.0",
+        note = "unbounded read; prefer get_alert_ids_by_tag_paginated (removed in 0.4.0)"
+    )]
     #[must_use]
     pub fn get_alert_ids_by_tag(env: Env, tag: String) -> Vec<u64> {
         Self::tag_index(&env, &tag)
+    }
+
+    /// Retrieve a page of the IDs of alerts currently tagged with `tag` (#730).
+    ///
+    /// The bounded, paginated replacement for
+    /// [`AlertRegistry::get_alert_ids_by_tag`]: it reads only the
+    /// `[offset, offset + limit)` window of the tag index.
+    ///
+    /// `limit` is clamped to [`MAX_PAGE_SIZE`]. Advance `offset` by `limit`
+    /// until the returned vec is shorter than `limit`. An `offset` at or past
+    /// the end of the index returns an empty vec.
+    #[must_use]
+    pub fn get_alert_ids_by_tag_paginated(
+        env: Env,
+        tag: String,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<u64> {
+        let ids = Self::tag_index(&env, &tag);
+        let mut out: Vec<u64> = vec![&env];
+        let count = ids.len();
+        let first = offset.min(count);
+        let last = offset.saturating_add(limit.min(MAX_PAGE_SIZE)).min(count);
+        for i in first..last {
+            out.push_back(ids.get(i).unwrap());
+        }
+        out
     }
 
     /// Return the rule descriptors recognized by [`AlertRegistry::validate_rule`]

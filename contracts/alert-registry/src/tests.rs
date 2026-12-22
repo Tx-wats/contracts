@@ -7010,6 +7010,84 @@ fn test_set_and_get_alert_tags() {
     assert_eq!(client.get_alert_tags(&id).len(), 0);
 }
 
+// #730: get_alert_ids_by_tag_paginated walks the tag index in offset/limit windows.
+#[test]
+fn test_get_alert_ids_by_tag_paginated_windows() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let tag = str(&env, "prod");
+    let mut all = vec![&env];
+    for i in 0..3u32 {
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64c(&env, char::from(b'a' + i as u8)),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        client.set_alert_tags(&owner, &id, &vec![&env, tag.clone()]);
+        all.push_back(id);
+    }
+
+    assert_eq!(client.get_alert_ids_by_tag(&tag), all);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&tag, &0, &2), all.slice(0..2));
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&tag, &2, &2), all.slice(2..3));
+    // Boundary: offset exactly at the end, and past it, both return empty.
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&tag, &3, &2).len(), 0);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&tag, &u32::MAX, &2).len(), 0);
+    // Boundary: zero limit returns empty.
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&tag, &0, &0).len(), 0);
+    // Unknown tag yields an empty page.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&str(&env, "missing"), &0, &10)
+            .len(),
+        0
+    );
+}
+
+// #730: limit is clamped to MAX_PAGE_SIZE and the boundary page is exact.
+#[test]
+fn test_get_alert_ids_by_tag_paginated_caps_limit() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let tag = str(&env, "bulk");
+    for i in 0..=MAX_PAGE_SIZE {
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64c(&env, char::from(b'a' + (i % 26) as u8)),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        client.set_alert_tags(&owner, &id, &vec![&env, tag.clone()]);
+    }
+
+    // An unbounded limit is clamped to MAX_PAGE_SIZE.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&tag, &0, &u32::MAX)
+            .len(),
+        MAX_PAGE_SIZE
+    );
+    // The last existing slot is returned by the final page.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&tag, &MAX_PAGE_SIZE, &MAX_PAGE_SIZE)
+            .len(),
+        1
+    );
+    // Exactly MAX_PAGE_SIZE is accepted as a limit.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&tag, &0, &MAX_PAGE_SIZE)
+            .len(),
+        MAX_PAGE_SIZE
+    );
+}
+
 #[test]
 fn test_set_alert_tags_rejects_non_owner() {
     let (env, _admin, client) = setup();
