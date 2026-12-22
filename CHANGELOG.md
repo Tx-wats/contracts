@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
 ### Added
 
+- **Per-owner alert limit overrides (#749).** `set_owner_alert_limit(admin, owner, limit)`
+  overrides the global per-owner limit for one owner, so a large integrator can be
+  raised without raising the limit for everyone. `0` makes that owner unlimited.
+  `clear_owner_alert_limit(admin, owner)` removes the override, and
+  `get_owner_alert_limit_override(owner)` reads it. Registration and incoming alert
+  transfers both honour the override. Both setters emit `admin.ownerlim`.
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach
   up to `MAX_TAGS_PER_ALERT` (8) tags to an alert, each 1 to `MAX_TAG_LEN` (32)
   bytes. `get_alert_tags(config_id)` returns them, or an empty vec if none were set.

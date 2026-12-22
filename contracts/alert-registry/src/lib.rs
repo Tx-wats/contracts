@@ -224,6 +224,11 @@ pub enum DataKey {
     /// maintained incrementally alongside [`DataKey::AlertTags`] by every
     /// mutator that sets or clears tags (#575).
     TagIndex(String),
+    /// Admin-set per-owner override of the global per-owner alert limit, set via
+    /// [`AlertRegistry::set_owner_alert_limit`] and removed by
+    /// [`AlertRegistry::clear_owner_alert_limit`]. Absent means the owner uses
+    /// the global limit. A stored `0` means the owner is unlimited.
+    OwnerAlertLimit(Address),
 }
 
 /// Keys of the entries in the contract's **instance** storage that are stored
@@ -1294,6 +1299,76 @@ impl AlertRegistry {
             .instance()
             .get(&instance_key::LIMIT)
             .unwrap_or(0u32)
+    }
+
+    /// Override the per-owner alert limit for a single `owner` (admin only).
+    ///
+    /// The override replaces the global limit from
+    /// [`AlertRegistry::set_per_owner_alert_limit`] for `owner` alone, so one
+    /// large integrator can be raised without raising it for everyone. It
+    /// applies to both registration and incoming alert transfers. A value of
+    /// `0` makes `owner` unlimited.
+    /// # Errors
+    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
+    /// Returns [`ContractError::Unauthorized`] if the caller is not the admin.
+    /// Returns [`ContractError::Paused`] while the contract is paused.
+    /// # Events
+    /// Emits `(Symbol("admin"), Symbol("ownerlim"))` with data
+    /// `(admin: Address, owner: Address, limit: Option<u32>)`, where `Some(limit)` is the new override.
+    pub fn set_owner_alert_limit(
+        env: Env,
+        admin: Address,
+        owner: Address,
+        limit: u32,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+        Self::assert_not_paused(&env)?;
+        let key = DataKey::OwnerAlertLimit(owner.clone());
+        env.storage().persistent().set(&key, &limit);
+        env.storage().persistent().extend_ttl(&key, MAX_TTL, MAX_TTL);
+
+        env.events().publish(
+            (symbol_short!("admin"), symbol_short!("ownerlim")),
+            (admin, owner, Option::<u32>::Some(limit)),
+        );
+        Ok(())
+    }
+
+    /// Remove the per-owner limit override for `owner` (admin only), so `owner`
+    /// reverts to the global per-owner alert limit.
+    /// # Errors
+    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
+    /// Returns [`ContractError::Unauthorized`] if the caller is not the admin.
+    /// Returns [`ContractError::Paused`] while the contract is paused.
+    /// # Events
+    /// Emits `(Symbol("admin"), Symbol("ownerlim"))` with data
+    /// `(admin: Address, owner: Address, limit: Option<u32>)`, where `None` means the override was cleared.
+    pub fn clear_owner_alert_limit(
+        env: Env,
+        admin: Address,
+        owner: Address,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+        Self::assert_not_paused(&env)?;
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerAlertLimit(owner.clone()));
+
+        env.events().publish(
+            (symbol_short!("admin"), symbol_short!("ownerlim")),
+            (admin, owner, Option::<u32>::None),
+        );
+        Ok(())
+    }
+
+    /// Get the per-owner limit override for `owner`, or `None` if `owner` uses
+    /// the global limit.
+    pub fn get_owner_alert_limit_override(env: Env, owner: Address) -> Option<u32> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::OwnerAlertLimit(owner))
     }
 
     /// Set a per-contract active alert limit (admin only). A value of `0` means no limit.
@@ -4282,8 +4357,19 @@ impl AlertRegistry {
         Err(ContractError::NotAGuardian)
     }
 
+    /// The limit that applies to `owner`: its admin override if one is set,
+    /// otherwise the global per-owner limit. `0` means unlimited.
+    fn effective_owner_alert_limit(env: &Env, owner: &Address) -> u32 {
+        let key = DataKey::OwnerAlertLimit(owner.clone());
+        if let Some(limit) = env.storage().persistent().get::<DataKey, u32>(&key) {
+            env.storage().persistent().extend_ttl(&key, MAX_TTL, MAX_TTL);
+            return limit;
+        }
+        Self::get_per_owner_alert_limit(env.clone())
+    }
+
     fn assert_per_owner_limit(env: &Env, owner: &Address) -> Result<(), ContractError> {
-        let limit = Self::get_per_owner_alert_limit(env.clone());
+        let limit = Self::effective_owner_alert_limit(env, owner);
         if limit == 0 || Self::owner_live_count(env, owner) < limit {
             return Ok(());
         }

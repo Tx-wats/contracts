@@ -7523,3 +7523,254 @@ fn test_remove_all_alerts_rejects_while_paused() {
     let result = client.try_remove_all_alerts(&owner);
     assert_eq!(result, Err(Ok(ContractError::Paused)));
 }
+
+// ── Per-owner alert limit overrides ───────────────────────────────────
+
+#[test]
+fn test_owner_alert_limit_override_raises_only_that_owner() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+
+    let big = Address::generate(&env);
+    let small = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &big, &3u32);
+
+    for (label, c) in [("Big1", '1'), ("Big2", '2'), ("Big3", '3')] {
+        client.register_alert(
+            &big,
+            &target,
+            &str(&env, label),
+            &hash64c(&env, c),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+    }
+
+    client.register_alert(
+        &small,
+        &target,
+        &str(&env, "Small1"),
+        &hash64c(&env, '4'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let result = client.try_register_alert(
+        &small,
+        &target,
+        &str(&env, "Small2"),
+        &hash64c(&env, '5'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_can_lower_below_global() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &owner, &1u32);
+
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert1"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let result = client.try_register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert2"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_zero_is_unlimited_for_owner() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &owner, &0u32);
+
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert1"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert2"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+}
+
+#[test]
+fn test_clear_owner_alert_limit_restores_global_limit() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &owner, &5u32);
+    assert_eq!(client.get_owner_alert_limit_override(&owner), Some(5u32));
+
+    client.clear_owner_alert_limit(&admin, &owner);
+    assert_eq!(client.get_owner_alert_limit_override(&owner), None);
+
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert1"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let result = client.try_register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert2"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_applies_to_alert_transfer() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    // The recipient already holds one alert, so the global limit of 1 is full.
+    client.register_alert(
+        &recipient,
+        &target,
+        &str(&env, "Own"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let id = client.register_alert(
+        &sender,
+        &target,
+        &str(&env, "Moved"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    client.propose_alert_transfer(&sender, &id, &recipient);
+
+    client.set_owner_alert_limit(&admin, &recipient, &2u32);
+    client.accept_alert_transfer(&recipient, &id);
+}
+
+#[test]
+fn test_owner_alert_limit_override_blocks_alert_transfer() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &5u32);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    client.register_alert(
+        &recipient,
+        &target,
+        &str(&env, "Own"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let id = client.register_alert(
+        &sender,
+        &target,
+        &str(&env, "Moved"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    client.propose_alert_transfer(&sender, &id, &recipient);
+
+    client.set_owner_alert_limit(&admin, &recipient, &1u32);
+    let result = client.try_accept_alert_transfer(&recipient, &id);
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_requires_admin() {
+    let (env, _admin, client) = setup();
+    let attacker = Address::generate(&env);
+    let owner = Address::generate(&env);
+
+    assert_eq!(
+        client
+            .try_set_owner_alert_limit(&attacker, &owner, &9u32)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::Unauthorized
+    );
+    assert_eq!(
+        client
+            .try_clear_owner_alert_limit(&attacker, &owner)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::Unauthorized
+    );
+}
+
+#[test]
+fn test_owner_alert_limit_override_rejected_while_paused() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    client.pause(&admin);
+
+    assert_eq!(
+        client.try_set_owner_alert_limit(&admin, &owner, &9u32),
+        Err(Ok(ContractError::Paused))
+    );
+    assert_eq!(
+        client.try_clear_owner_alert_limit(&admin, &owner),
+        Err(Ok(ContractError::Paused))
+    );
+}
+
+#[test]
+fn test_owner_alert_limit_override_emits_set_and_clear_events() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+
+    client.set_owner_alert_limit(&admin, &owner, &7u32);
+    let events = env.events().all();
+    let set_event = events
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("admin")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("ownerlim")
+        })
+        .expect("admin.ownerlim event must be emitted on set");
+    let (emitted_admin, emitted_owner, limit): (Address, Address, Option<u32>) =
+        soroban_sdk::FromVal::from_val(&env, &set_event.2);
+    assert_eq!(emitted_admin, admin);
+    assert_eq!(emitted_owner, owner);
+    assert_eq!(limit, Some(7u32));
+
+    client.clear_owner_alert_limit(&admin, &owner);
+    let events = env.events().all();
+    let clear_event = events
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("admin")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("ownerlim")
+        })
+        .expect("admin.ownerlim event must be emitted on clear");
+    let (_, emitted_owner, limit): (Address, Address, Option<u32>) =
+        soroban_sdk::FromVal::from_val(&env, &clear_event.2);
+    assert_eq!(emitted_owner, owner);
+    assert_eq!(limit, None);
+}

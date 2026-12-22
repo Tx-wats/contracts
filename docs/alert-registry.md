@@ -333,6 +333,52 @@ Returns the configured per-owner active alert limit, or `0` if no limit is set.
 
 ---
 
+### `set_owner_alert_limit`
+
+Overrides the per-owner alert limit for one owner. The override replaces the
+global limit for that owner only, and applies to both registration and incoming
+alert transfers. A value of `0` makes the owner unlimited.
+
+**Requires auth:** `admin`
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `admin` | `Address` | Current admin address |
+| `owner` | `Address` | Owner to override |
+| `limit` | `u32` | New limit for `owner`; `0` = unlimited |
+
+**Returns:** nothing
+
+---
+
+### `clear_owner_alert_limit`
+
+Removes the per-owner override for an owner, so they revert to the global
+per-owner limit.
+
+**Requires auth:** `admin`
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `admin` | `Address` | Current admin address |
+| `owner` | `Address` | Owner whose override is removed |
+
+**Returns:** nothing
+
+---
+
+### `get_owner_alert_limit_override`
+
+Returns the per-owner override for `owner`, or `None` if the owner uses the global limit.
+
+**Returns:** `Option<u32>`
+
+---
+
 ### `remove_alert_by_admin`
 
 Removes any alert config by ID. Requires admin auth.
