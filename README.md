@@ -169,7 +169,7 @@ stellar contract invoke \
   --cursor 0
 ```
 
-**Scope a watcher** (admin only) to specific target contracts. An empty list removes the restriction:
+**Scope a watcher** (admin only) to specific target contracts. An empty list restricts the watcher to no targets; use `clear_watcher_scope` to remove the restriction:
 
 ```bash
 stellar contract invoke \

@@ -8,8 +8,10 @@ Accepted
 
 `WatcherRegistry` stores an optional scope per watcher
 (`DataKey::WatcherScope`, set with `set_watcher_scope`) and exposes
-`is_watcher_authorized_for(watcher, target)`. An empty or absent scope means
-the watcher is unrestricted. `AlertRegistry`, however, only calls
+`is_watcher_authorized_for(watcher, target)`. Originally an empty or absent
+scope meant the watcher was unrestricted, so removing the last target from a
+restricted watcher silently granted it access to every target, and there was
+no way to restrict a watcher to no targets. `AlertRegistry`, however, only calls
 `is_watcher_authorized(querier)` in `assert_watcher_if_configured`, so scopes
 are not enforced anywhere yet.
 
@@ -51,17 +53,52 @@ are allowed only for **unscoped** watchers. A scoped watcher calling them gets
 `NotAWatcher`; it must use the per-target getters for each target in its
 scope. This keeps the check to one cross-contract call per request.
 
+### Three scope states
+
+A watcher's scope is one of three states, and they are stored distinctly:
+
+| State | Storage | `get_watcher_scope` | `is_watcher_authorized_for` |
+|---|---|---|---|
+| Unrestricted | no `WatcherScope`, no `WatcherScopeNone` | `None` | `true` for every target |
+| Restricted to targets | `WatcherScope(addr)` holds a non-empty `Vec` | `Some(targets)` | `true` only for listed targets |
+| Restricted to none | `WatcherScopeNone(addr)` marker; no `WatcherScope` | `Some(empty)` | `false` for every target |
+
+- `set_watcher_scope` with a non-empty list writes the first state.
+- `set_watcher_scope` with an empty list writes the third state. Removing the
+  last target therefore never widens access.
+- `clear_watcher_scope` removes both entries and returns the watcher to the
+  first state. It is the only path back to unrestricted.
+- `remove_watcher`, `clear_watchers_batch` and `clear_all_watchers` delete both
+  entries, so a re-registered address starts unrestricted.
+
+### Migration of stored scopes
+
+No data rewrite is required, and the schema version does not change:
+
+- Existing non-empty `WatcherScope` entries keep their meaning. They were
+  written in persistent storage but read and deleted from instance storage,
+  so the fix also makes existing scopes readable and enforced.
+- Existing empty `WatcherScope` entries remain **unrestricted**. The loader
+  treats an empty vector as the legacy unrestricted encoding, so no watcher is
+  silently locked out on upgrade.
+- Because the old code cannot tell an intentional clear from an emptied scope,
+  a watcher whose last target was removed before this change is already
+  unrestricted. Operators must review those watchers and re-apply
+  `set_watcher_scope` with an empty list if they should be restricted to none.
+- The `WatcherScopeNone` key is additive. Its encoding is new, so the
+  `DataKey` layout change is append-only.
+
 ### Unscoped watchers
 
-An unscoped watcher (absent or empty scope) passes every check, matching the
-current `is_watcher_authorized_for` semantics. Existing deployments therefore
-see no behaviour change until an admin sets a scope.
+An unrestricted watcher passes every check, matching the `is_watcher_authorized_for`
+semantics. Existing deployments see no behaviour change for watchers that were
+never scoped.
 
 ## Consequences
 
 - Each gated read costs at most one cross-contract call, as today.
 - Scoped watchers need one call per target they watch.
-- Removing every target from a scope makes the watcher unrestricted again;
-  admins who want to revoke access must unregister the watcher instead.
+- Revoking all access is done with `set_watcher_scope(empty)`. Unregistering
+  the watcher is still the strongest revocation.
 - Enforcement is a follow-up change in `AlertRegistry` (Issue 61); this ADR
   is the reference for that work.

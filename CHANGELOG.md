@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — watcher scopes no longer widen when emptied (#754)
+
+- `set_watcher_scope` with an empty list now restricts the watcher to **no** targets (`DataKey::WatcherScopeNone`). Previously it cleared the scope, so removing the last target granted global access.
+- New `clear_watcher_scope(admin, watcher)` is the only way to return a watcher to unrestricted access. It emits `("watcher", "unscoped")`.
+- `get_watcher_scope` returns `Option<Vec<Address>>`: `None` is unrestricted, `Some(empty)` is restricted to none.
+- Scope reads and deletes now use persistent storage, matching writes. Previously they used instance storage, so stored scopes were never read back.
+- No data rewrite is needed. Legacy empty `WatcherScope` entries remain unrestricted. Watchers whose scope was emptied before this release must be re-scoped if they should be restricted to none. See `docs/adr/0003-watcher-scopes.md`.
+
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.

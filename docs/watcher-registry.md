@@ -801,7 +801,7 @@ Migrates instance storage from an older schema version to the current one. The c
 
 ### `set_watcher_scope`
 
-Sets the list of target contracts a watcher is restricted to. Admin-only. An empty `Vec` clears the restriction, which makes the watcher unrestricted again. See [Watcher scope](#watcher-scope).
+Sets the list of target contracts a watcher is restricted to. Admin-only. An empty `Vec` restricts the watcher to **no** targets, so removing the last target never widens access. To return a watcher to unrestricted access, use `clear_watcher_scope`. See [Watcher scope](#watcher-scope).
 
 **Requires auth:** `admin`
 
@@ -811,7 +811,7 @@ Sets the list of target contracts a watcher is restricted to. Admin-only. An emp
 |---|---|---|
 | `admin` | `Address` | An existing admin |
 | `watcher` | `Address` | Watcher address to scope |
-| `scope` | `Vec<Address>` | Target contracts the watcher may act for. Empty means unrestricted. |
+| `scope` | `Vec<Address>` | Target contracts the watcher may act for. Empty means restricted to none. |
 
 **Returns:** `Result<(), ContractError>`
 
@@ -823,9 +823,30 @@ The `watcher` does not need to be registered. Operators can configure scope befo
 
 ---
 
+### `clear_watcher_scope`
+
+Removes any scope for a watcher, returning it to unrestricted access. Admin-only.
+
+**Requires auth:** `admin`
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `admin` | `Address` | An existing admin |
+| `watcher` | `Address` | Watcher address to unscope |
+
+**Returns:** `Result<(), ContractError>`
+
+**Events:** `("watcher", "unscoped")` with data `(watcher: Address,)`
+
+**Errors:** `NotInitialized`, `Unauthorized`, `Paused`, and `WatcherNotFound` if `watcher` is not registered.
+
+---
+
 ### `get_watcher_scope`
 
-Returns the scope list stored for a watcher.
+Returns the scope configured for a watcher.
 
 **Parameters**
 
@@ -833,7 +854,7 @@ Returns the scope list stored for a watcher.
 |---|---|---|
 | `watcher` | `Address` | Watcher address to look up |
 
-**Returns:** `Vec<Address>`. An empty vec means no scope is set, which is the same as unrestricted.
+**Returns:** `Option<Vec<Address>>`. `None` means unrestricted. `Some(targets)` means restricted to `targets`. `Some(empty)` means restricted to no targets.
 
 **Errors:** none (read-only).
 
@@ -846,8 +867,9 @@ Checks whether `watcher` is authorized for one specific `target` contract. This 
 The check runs in this order:
 
 1. If `watcher` is not registered, the result is `false`.
-2. If the watcher's scope is empty or unset, the result is `true` for every target.
-3. Otherwise the result is `true` only when `target` appears in the scope list.
+2. If the watcher's scope is unset (unrestricted), the result is `true` for every target.
+3. If the watcher is restricted to no targets (scope set to an empty list), the result is `false`.
+4. Otherwise the result is `true` only when `target` appears in the scope list.
 
 **Parameters**
 
@@ -1066,8 +1088,9 @@ Conversely, pausing `AlertRegistry` does not prevent mutations in `WatcherRegist
 
 Each watcher can carry an optional **scope**: a list of target contract addresses it is allowed to act for.
 
-- **Unscoped (default).** A watcher with no scope, or an empty scope, is authorized for every target. This keeps existing deployments unchanged.
+- **Unrestricted (default).** A watcher with no scope is authorized for every target. This keeps existing deployments unchanged. Use `clear_watcher_scope` to get back here.
 - **Scoped.** A watcher with a non-empty scope is authorized only for the listed targets. Use `is_watcher_authorized_for(watcher, target)` to check this.
+- **Restricted to none.** A watcher whose scope was set to an empty list is authorized for no targets. Removing the last target from a scope lands here, not in unrestricted.
 - **Set by admins only** through `set_watcher_scope`. Scope can be set before the watcher is registered. Scope does not grant registration: a watcher must still be registered for any check to return `true`.
 - **Stored separately** under `DataKey::WatcherScope(Address)` and not in the `Watchers` vector, so changing scope does not rewrite the hot watcher list.
 

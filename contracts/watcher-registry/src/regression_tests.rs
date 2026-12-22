@@ -367,23 +367,99 @@ fn test_watcher_scope_restricts_is_watcher_authorized_for() {
     // Default: unscoped, authorized for any target.
     assert!(client.is_watcher_authorized_for(&watcher, &target_a));
     assert!(client.is_watcher_authorized_for(&watcher, &target_b));
-    assert!(client.get_watcher_scope(&watcher).is_empty());
+    assert!(client.get_watcher_scope(&watcher).is_none());
 
     // Restrict to target_a only.
     let scope = soroban_sdk::vec![&env, target_a.clone()];
     client.set_watcher_scope(&admin, &watcher, &scope);
     assert!(client.is_watcher_authorized_for(&watcher, &target_a));
     assert!(!client.is_watcher_authorized_for(&watcher, &target_b));
-    assert_eq!(client.get_watcher_scope(&watcher), scope);
+    assert_eq!(client.get_watcher_scope(&watcher), Some(scope.clone()));
 
     // A watcher that isn't authorized at all is never authorized for a target,
     // regardless of scope.
     let unregistered = Address::generate(&env);
     assert!(!client.is_watcher_authorized_for(&unregistered, &target_a));
 
-    // Clearing the scope (empty vec) restores unrestricted access.
-    client.set_watcher_scope(&admin, &watcher, &soroban_sdk::vec![&env]);
+    // Clearing the scope restores unrestricted access.
+    client.clear_watcher_scope(&admin, &watcher);
     assert!(client.is_watcher_authorized_for(&watcher, &target_b));
+    assert!(client.get_watcher_scope(&watcher).is_none());
+}
+
+/// Regression test for the emptied-scope widening bug: removing the last target
+/// from a restricted watcher must not grant it access to every target. Each of
+/// the four scope states (unrestricted, restricted to targets, restricted to
+/// none, and legacy empty entry) is checked distinctly.
+#[test]
+fn test_emptied_scope_is_restricted_to_none_not_unrestricted() {
+    let (env, admin, client) = setup();
+    let watcher = Address::generate(&env);
+    let target = Address::generate(&env);
+    let other = Address::generate(&env);
+    client.register_watcher(&admin, &watcher);
+
+    // Restricted to one target.
+    client.set_watcher_scope(&admin, &watcher, &soroban_sdk::vec![&env, target.clone()]);
+    assert!(client.is_watcher_authorized_for(&watcher, &target));
+
+    // Removing the last target leaves the watcher restricted to none.
+    client.set_watcher_scope(&admin, &watcher, &soroban_sdk::vec![&env]);
+    assert_eq!(
+        client.get_watcher_scope(&watcher),
+        Some(soroban_sdk::Vec::<Address>::new(&env))
+    );
+    assert!(!client.is_watcher_authorized_for(&watcher, &target));
+    assert!(!client.is_watcher_authorized_for(&watcher, &other));
+    // Still a registered watcher, so the coarse check is unaffected.
+    assert!(client.is_watcher_authorized(&watcher));
+
+    // Re-scoping to a target leaves the none state.
+    client.set_watcher_scope(&admin, &watcher, &soroban_sdk::vec![&env, target.clone()]);
+    assert!(client.is_watcher_authorized_for(&watcher, &target));
+    assert!(!client.is_watcher_authorized_for(&watcher, &other));
+
+    // Only clear_watcher_scope returns to unrestricted.
+    client.clear_watcher_scope(&admin, &watcher);
+    assert!(client.get_watcher_scope(&watcher).is_none());
+    assert!(client.is_watcher_authorized_for(&watcher, &other));
+}
+
+/// A legacy empty `WatcherScope` entry, written before the none state existed,
+/// still means unrestricted, so no stored data needs rewriting.
+#[test]
+fn test_legacy_empty_scope_entry_is_unrestricted() {
+    let (env, admin, client) = setup();
+    let watcher = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.register_watcher(&admin, &watcher);
+
+    let contract_id = client.address.clone();
+    env.as_contract(&contract_id, || {
+        env.storage().persistent().set(
+            &DataKey::WatcherScope(watcher.clone()),
+            &soroban_sdk::Vec::<Address>::new(&env),
+        );
+    });
+
+    assert!(client.get_watcher_scope(&watcher).is_none());
+    assert!(client.is_watcher_authorized_for(&watcher, &target));
+}
+
+/// Removing a watcher restricted to none must not carry the none state into a
+/// re-registration of the same address.
+#[test]
+fn test_none_scope_is_cleared_on_remove_and_reregister() {
+    let (env, admin, client) = setup();
+    let watcher = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.register_watcher(&admin, &watcher);
+    client.set_watcher_scope(&admin, &watcher, &soroban_sdk::vec![&env]);
+
+    client.remove_watcher(&admin, &watcher);
+    client.register_watcher(&admin, &watcher);
+    assert!(client.get_watcher_scope(&watcher).is_none());
+    assert!(client.is_watcher_authorized_for(&watcher, &target));
 }
 
 /// Test for #418: `are_watchers_authorized` reports per-address authorization
@@ -443,13 +519,13 @@ fn test_regression_replace_watcher_carries_info_and_scope() {
 
     // Metadata and scope moved to the new address.
     assert_eq!(client.get_watcher_info(&new_watcher), Some(info));
-    assert_eq!(client.get_watcher_scope(&new_watcher), scope);
+    assert_eq!(client.get_watcher_scope(&new_watcher), Some(scope.clone()));
     assert!(client.is_watcher_authorized_for(&new_watcher, &target_a));
     assert!(!client.is_watcher_authorized_for(&new_watcher, &target_b));
 
     // Old address no longer holds metadata or scope.
     assert!(client.get_watcher_info(&old_watcher).is_none());
-    assert!(client.get_watcher_scope(&old_watcher).is_empty());
+    assert!(client.get_watcher_scope(&old_watcher).is_none());
 
     // The `watcher.replace` event carries the scope.
     let events = env.events().all();
@@ -599,6 +675,8 @@ fn test_regression_are_watchers_authorized_oversized_batch_errors() {
             .unwrap(),
         ContractError::BatchTooLarge
     );
+}
+
 /// Regression test for #594: removing a watcher must delete its metadata and
 /// scope so a re-registered address starts unscoped and without metadata.
 #[test]
@@ -614,16 +692,16 @@ fn test_regression_remove_watcher_clears_metadata_and_scope() {
     };
     client.set_watcher_info(&admin, &watcher, &Some(info));
     client.set_watcher_scope(&admin, &watcher, &soroban_sdk::vec![&env, target.clone()]);
-    assert!(!client.get_watcher_scope(&watcher).is_empty());
+    assert!(client.get_watcher_scope(&watcher).is_some());
 
     client.remove_watcher(&admin, &watcher);
     assert!(client.get_watcher_info(&watcher).is_none());
-    assert!(client.get_watcher_scope(&watcher).is_empty());
+    assert!(client.get_watcher_scope(&watcher).is_none());
 
     // Re-registering the same address starts unscoped and without metadata.
     client.register_watcher(&admin, &watcher);
     assert!(client.get_watcher_info(&watcher).is_none());
-    assert!(client.get_watcher_scope(&watcher).is_empty());
+    assert!(client.get_watcher_scope(&watcher).is_none());
     assert!(client.is_watcher_authorized_for(&watcher, &target));
 }
 
@@ -648,9 +726,9 @@ fn test_regression_clear_watchers_batch_clears_metadata_and_scope() {
     client.clear_watchers_batch(&admin, &soroban_sdk::vec![&env, w1.clone(), w2.clone()]);
 
     assert!(client.get_watcher_info(&w1).is_none());
-    assert!(client.get_watcher_scope(&w1).is_empty());
+    assert!(client.get_watcher_scope(&w1).is_none());
     assert!(client.get_watcher_info(&w2).is_none());
-    assert!(client.get_watcher_scope(&w2).is_empty());
+    assert!(client.get_watcher_scope(&w2).is_none());
 }
 
 /// Regression test for #591: a lower timelock delay can be proposed through
@@ -925,7 +1003,7 @@ fn test_regression_watcher_metadata_persistent_storage_and_ttl() {
     assert_eq!(client.get_watcher_info(&watcher), Some(info));
     assert_eq!(
         client.get_watcher_scope(&watcher),
-        soroban_sdk::vec![&env, target.clone()]
+        Some(soroban_sdk::vec![&env, target.clone()])
     );
     assert!(client.is_watcher_authorized_for(&watcher, &target));
 }
@@ -1170,7 +1248,7 @@ fn test_set_watcher_scope_validates_targets() {
         target_b.clone(),
     ];
     client.set_watcher_scope(&admin, &watcher, &scope);
-    let stored = client.get_watcher_scope(&watcher);
+    let stored = client.get_watcher_scope(&watcher).unwrap();
     assert_eq!(stored.len(), 2);
     assert_eq!(stored.get(0).unwrap(), target_a);
     assert_eq!(stored.get(1).unwrap(), target_b);
@@ -1193,7 +1271,7 @@ fn test_set_watcher_scope_validates_targets() {
     assert_eq!(res.unwrap_err().unwrap(), ContractError::InvalidScopeTarget);
 
     // The previously stored scope is unchanged after rejected updates.
-    assert_eq!(client.get_watcher_scope(&watcher), stored);
+    assert_eq!(client.get_watcher_scope(&watcher), Some(stored));
 }
 
 /// Test for #603: the constructor records the current schema version and
