@@ -1806,12 +1806,19 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-
-
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("update")),
-            (config_id, config.owner.clone(), active),
-        );
+        // #725: gated deployments omit the owner address (see
+        // `EVENT_SCHEMA_VERSION_REDACTED`); the 2-tuple shape distinguishes it.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("update")),
+                (config_id, active),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("update")),
+                (config_id, config.owner.clone(), active),
+            );
+        }
         Ok(())
     }
 
@@ -1917,15 +1924,21 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-
-
         // Distinct topic from `update_alert`'s `alert.update`: an indexer can
         // tell an activation toggle (rules unchanged) from a rules rewrite
-        // without re-fetching the alert (#382).
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("act_set")),
-            (config_id, config.owner, active),
-        );
+        // without re-fetching the alert (#382). #725: gated deployments omit
+        // the owner address; the 2-tuple shape distinguishes the payload.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("act_set")),
+                (config_id, active),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("act_set")),
+                (config_id, config.owner, active),
+            );
+        }
         Ok(())
     }
 
@@ -2746,18 +2759,32 @@ impl AlertRegistry {
             .persistent()
             .remove(&DataKey::AlertExpiry(config_id));
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("transfer")),
-            (
-                EVENT_SCHEMA_VERSION,
-                config_id,
-                old_owner,
-                new_owner,
-                tags_cleared,
-                snooze_cleared,
-                expiry_cleared,
-            ),
-        );
+        // #725: gated deployments omit both owner addresses.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("transfer")),
+                (
+                    EVENT_SCHEMA_VERSION_REDACTED,
+                    config_id,
+                    tags_cleared,
+                    snooze_cleared,
+                    expiry_cleared,
+                ),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("transfer")),
+                (
+                    EVENT_SCHEMA_VERSION,
+                    config_id,
+                    old_owner,
+                    new_owner,
+                    tags_cleared,
+                    snooze_cleared,
+                    expiry_cleared,
+                ),
+            );
+        }
         Ok(())
     }
 
@@ -4339,10 +4366,19 @@ impl AlertRegistry {
 
         if dropped > 0 {
             Self::drop_dangling_ids(env, owner, &dangling, &kept);
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("pruned")),
-                (owner.clone(), dropped, dangling),
-            );
+            // #725: gated deployments replace the owner address with the
+            // redacted schema version (the leading field's type distinguishes them).
+            if Self::is_watcher_gating_enabled(env.clone()) {
+                env.events().publish(
+                    (symbol_short!("alert"), symbol_short!("pruned")),
+                    (EVENT_SCHEMA_VERSION_REDACTED, dropped, dangling),
+                );
+            } else {
+                env.events().publish(
+                    (symbol_short!("alert"), symbol_short!("pruned")),
+                    (owner.clone(), dropped, dangling),
+                );
+            }
         }
 
         if end < ids.len() {

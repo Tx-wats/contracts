@@ -73,7 +73,10 @@ Emitted when an alert's rules or active flag are changed via `update_alert`.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("update")` |
-| Data | `(id: u64, owner: Address, active: bool)` |
+| Data (ungated) | `(id: u64, owner: Address, active: bool)` |
+| Data (gated) | `(id: u64, active: bool)` |
+
+In gated deployments (a `WatcherRegistry` is configured) the owner address is omitted; the 2-tuple shape identifies the redacted payload (#725).
 
 **Status:** ✅ implemented (`update_alert`)
 
@@ -92,7 +95,10 @@ the rules are unchanged.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("act_set")` |
-| Data | `(id: u64, owner: Address, active: bool)` |
+| Data (ungated) | `(id: u64, owner: Address, active: bool)` |
+| Data (gated) | `(id: u64, active: bool)` |
+
+In gated deployments the owner address is omitted, as for [`alert.update`](#alertupdate) (#725).
 
 **Status:** ✅ implemented (`set_alert_active`)
 
@@ -296,9 +302,11 @@ Emitted when dangling IDs of expired alerts are removed from an owner's index, b
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("pruned")` |
-| Data | `(owner: Address, count: u32, ids: Vec<u64>)` |
+| Data (ungated) | `(owner: Address, count: u32, ids: Vec<u64>)` |
+| Data (gated) | `(version: u32, count: u32, ids: Vec<u64>)` |
 
 `ids` lists the pruned alert IDs, at most `MAX_PRUNE_PER_CALL` (50) per pass.
+In gated deployments the leading `owner` is replaced by `EVENT_SCHEMA_VERSION_REDACTED` (`3`) (#725).
 
 **Expiry vs. removal.** `alert.remove` means an owner or admin removed the alert, and a `RemovedAlert` tombstone is written for sync clients. `alert.pruned` means the alert's record already expired from storage on its own; no tombstone exists, so indexers and sync clients must treat every ID in `ids` as gone and purge it locally.
 
@@ -328,7 +336,10 @@ Emitted when the recipient accepts a transfer and becomes the alert's owner.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("transfer")` |
-| Data | `(id: u64, old_owner: Address, new_owner: Address)` |
+| Data (ungated) | `(version: u32, id: u64, old_owner: Address, new_owner: Address, tags_cleared: u32, snooze_cleared: bool, expiry_cleared: bool)` |
+| Data (gated) | `(version: u32, id: u64, tags_cleared: u32, snooze_cleared: bool, expiry_cleared: bool)` |
+
+In gated deployments both owner addresses are omitted; `version` is `3` (`EVENT_SCHEMA_VERSION_REDACTED`) (#725).
 
 **Status:** ✅ implemented (`accept_alert_transfer`; previously the single-step `transfer_alert_ownership`)
 

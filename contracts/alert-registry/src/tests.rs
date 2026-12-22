@@ -5,7 +5,7 @@
 use super::*;
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
-    vec, Address, BytesN, Env, FromVal, String, Symbol, Vec,
+    symbol_short, vec, Address, BytesN, Env, FromVal, String, Symbol, Vec,
 };
 
 fn setup() -> (Env, Address, AlertRegistryClient<'static>) {
@@ -359,6 +359,120 @@ fn test_register_alert_event_is_redacted_when_gating_enabled() {
     let (version, emitted_id): (u32, u64) = soroban_sdk::FromVal::from_val(&env, &data);
     assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
     assert_eq!(emitted_id, id);
+}
+
+// #725: in gated mode no alert event may publish an owner address. Each test
+// decodes the payload into the redacted shape; a payload that still carried an
+// `Address` would fail to decode, so these also pin the absence of owners.
+fn gated_alert_event_data(env: &Env, topic: Symbol) -> soroban_sdk::Val {
+    use soroban_sdk::{symbol_short, testutils::Events as _};
+    env.events()
+        .all()
+        .iter()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(env, &topics.get(0).unwrap()) == symbol_short!("alert")
+                && Symbol::from_val(env, &topics.get(1).unwrap()) == topic
+        })
+        .expect("alert event must be emitted")
+        .2
+}
+
+#[test]
+fn test_update_alert_event_omits_owner_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.update_alert(&owner, &id, &vec![&env, str(&env, "rule:mint")], &false);
+
+    let data = gated_alert_event_data(&env, symbol_short!("update"));
+    let (emitted_id, active): (u64, bool) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted_id, id);
+    assert!(!active);
+}
+
+#[test]
+fn test_set_alert_active_event_omits_owner_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.set_alert_active(&owner, &id, &false);
+
+    let data = gated_alert_event_data(&env, symbol_short!("act_set"));
+    let (emitted_id, active): (u64, bool) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted_id, id);
+    assert!(!active);
+}
+
+#[test]
+fn test_accept_alert_transfer_event_omits_owners_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.propose_alert_transfer(&owner, &id, &new_owner);
+    alert_client.accept_alert_transfer(&new_owner, &id);
+
+    let data = gated_alert_event_data(&env, symbol_short!("transfer"));
+    let (version, emitted_id, tags, snooze, expiry): (u32, u64, u32, bool, bool) =
+        soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
+    assert_eq!(emitted_id, id);
+    assert_eq!(tags, 0);
+    assert!(!snooze);
+    assert!(!expiry);
+}
+
+#[test]
+fn test_pruned_event_omits_owner_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    // Expire the record so the prune pass drops its owner-index entry.
+    env.as_contract(&alert_client.address, || {
+        env.storage()
+            .persistent()
+            .remove(&crate::DataKey::Alert(id));
+    });
+    assert_eq!(alert_client.prune_expired_alerts(&owner), 1);
+
+    let data = gated_alert_event_data(&env, symbol_short!("pruned"));
+    let (version, count, ids): (u32, u32, Vec<u64>) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
+    assert_eq!(count, 1);
+    assert_eq!(ids, vec![&env, id]);
 }
 
 #[test]
