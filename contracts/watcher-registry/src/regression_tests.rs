@@ -1274,6 +1274,26 @@ fn test_set_watcher_scope_validates_targets() {
     assert_eq!(client.get_watcher_scope(&watcher), Some(stored));
 }
 
+/// Test for #753: the legacy `initialize` path writes `CURRENT_SCHEMA_VERSION`
+/// when no `SchemaVersion` entry exists (contracts deployed before the
+/// constructor), instead of leaving the stored version at `0`.
+#[test]
+fn test_legacy_initialize_sets_schema_version_when_absent() {
+    let (env, _admin, client) = setup();
+    let contract_id = client.address.clone();
+
+    // Simulate a pre-constructor deployment: no admins, no schema version.
+    env.as_contract(&contract_id, || {
+        env.storage().instance().remove(&DataKey::Admins);
+        env.storage().instance().remove(&DataKey::SchemaVersion);
+    });
+    assert_eq!(client.get_schema_version(), 0);
+
+    let admin = Address::generate(&env);
+    assert_eq!(client.try_initialize(&admin).unwrap(), Ok(()));
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
+}
+
 /// Test for #603: the constructor records the current schema version and
 /// `migrate` validates its arguments.
 #[test]

@@ -381,6 +381,11 @@ impl WatcherRegistry {
 
         let admins: Vec<Address> = vec![&env, admin.clone()];
         env.storage().instance().set(&DataKey::Admins, &admins);
+        if !env.storage().instance().has(&DataKey::SchemaVersion) {
+            env.storage()
+                .instance()
+                .set(&DataKey::SchemaVersion, &CURRENT_SCHEMA_VERSION);
+        }
 
         env.events()
             .publish((symbol_short!("admin"), symbol_short!("init")), (admin,));
