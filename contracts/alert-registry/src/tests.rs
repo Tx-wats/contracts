@@ -1204,6 +1204,83 @@ fn test_update_webhook_emits_event() {
     assert!(!env.events().all().is_empty());
 }
 
+// #745: ungated alert.webhook carries the new hash so indexers need not re-read
+// the alert; the same event is redacted under gating (see the wh_prop/wh_conf
+// tests below for the shared publish path).
+#[test]
+fn test_update_webhook_event_carries_hash_when_ungated() {
+    use soroban_sdk::{symbol_short, testutils::Events as _};
+
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "A"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let new_hash = hash64c(&env, 'b');
+    client.update_webhook(&owner, &id, &new_hash);
+
+    let event = env
+        .events()
+        .all()
+        .iter()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("alert")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("webhook")
+        })
+        .expect("alert.webhook event must be emitted");
+    let (_, _, data) = event;
+    let (version, emitted_id, emitted_caller, emitted_hash): (u32, u64, Address, BytesN<32>) =
+        soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION);
+    assert_eq!(emitted_id, id);
+    assert_eq!(emitted_caller, owner);
+    assert_eq!(emitted_hash, new_hash);
+}
+
+// #745: under watcher-gating the rotation event omits the hash (#585).
+#[test]
+fn test_update_webhook_event_omits_hash_when_gating_enabled() {
+    use soroban_sdk::{symbol_short, testutils::Events as _};
+
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address.clone());
+
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "A"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.update_webhook(&owner, &id, &hash64c(&env, 'b'));
+
+    let event = env
+        .events()
+        .all()
+        .iter()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("alert")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("webhook")
+        })
+        .expect("alert.webhook event must be emitted");
+    let (_, _, data) = event;
+    let (version, emitted_id, emitted_caller): (u32, u64, Address) =
+        soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
+    assert_eq!(emitted_id, id);
+    assert_eq!(emitted_caller, owner);
+}
+
 // 11. update_webhook unauthorized
 #[test]
 fn test_update_webhook_unauthorized() {

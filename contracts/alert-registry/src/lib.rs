@@ -101,7 +101,10 @@ pub const MAX_PAGE_SIZE: u32 = 100;
 /// Version 3 (#604) adds the previous value alongside the new one in the
 /// `admin.limit`, `admin.timelock` and `admin.watchreg` config-change events,
 /// so auditors no longer have to replay earlier events to learn what changed.
-pub const EVENT_SCHEMA_VERSION: u32 = 3;
+///
+/// Version 4 (#745) versions the `alert.webhook`, `alert.wh_prop` and
+/// `alert.wh_conf` events and adds the webhook hash to their ungated payloads.
+pub const EVENT_SCHEMA_VERSION: u32 = 4;
 
 /// Schema version for the redacted `alert.register` event emitted by
 /// **gated** deployments (those with a `WatcherRegistry` configured).
@@ -2019,10 +2022,19 @@ impl AlertRegistry {
             .persistent()
             .remove(&DataKey::WebhookProposalLedger(config_id));
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("webhook")),
-            (config_id, caller),
-        );
+        // #745: the hash is config that watcher-gating hides (#585), so gated
+        // deployments emit only the redacted version and id.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("webhook")),
+                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("webhook")),
+                (EVENT_SCHEMA_VERSION, config_id, caller, config.webhook_hash.clone()),
+            );
+        }
         Ok(())
     }
 
@@ -2071,7 +2083,7 @@ impl AlertRegistry {
         }
 
         // The live hash is deliberately left untouched until confirmation.
-        config.pending_webhook_hash = Some(webhook_hash);
+        config.pending_webhook_hash = Some(webhook_hash.clone());
         let proposal_key = DataKey::WebhookProposalLedger(config_id);
         env.storage().persistent().set(
             &proposal_key,
@@ -2084,10 +2096,18 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("wh_prop")),
-            (config_id, caller),
-        );
+        // #745: see `alert.webhook` for why gated deployments omit the hash.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_prop")),
+                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_prop")),
+                (EVENT_SCHEMA_VERSION, config_id, caller, webhook_hash),
+            );
+        }
         Ok(())
     }
 
@@ -2148,10 +2168,18 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("wh_conf")),
-            (config_id, caller),
-        );
+        // #745: see `alert.webhook` for why gated deployments omit the hash.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_conf")),
+                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_conf")),
+                (EVENT_SCHEMA_VERSION, config_id, caller, config.webhook_hash.clone()),
+            );
+        }
         Ok(())
     }
 

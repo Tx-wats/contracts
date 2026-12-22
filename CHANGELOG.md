@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — webhook rotation events carry the hash (#745)
+
+- `alert.webhook`, `alert.wh_prop` and `alert.wh_conf` now lead with a schema
+  version. Ungated deployments include the webhook hash (new live hash, or the
+  staged hash for `wh_prop`), so indexers need not re-read the alert. Gated
+  deployments omit the hash, which watcher-gating keeps private (#585).
+- `EVENT_SCHEMA_VERSION` is bumped from `3` to `4`.
+
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
