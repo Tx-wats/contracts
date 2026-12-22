@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
+### Changed — alert-registry label validation (#739)
+
+- Alert labels must now be printable ASCII (`0x20..=0x7E`), the same character set
+  tags already enforce. `register_alert`, `batch_register_alert` and `update_label`
+  reject anything else with the new `InvalidLabel` (code 37). Labels containing
+  control characters or non-ASCII text, which were previously accepted, are now
+  refused; clients must sanitize them before calling.
+
 ### Added
 
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach

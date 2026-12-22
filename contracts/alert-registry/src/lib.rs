@@ -413,6 +413,10 @@ pub enum ContractError {
     /// Returned by `set_alert_expiry` when `active_until_ledger` is at or before
     /// the current ledger sequence (instantly expired).
     InvalidAlertExpiry = 34,
+    /// Returned by `register_alert` (and so `batch_register_alert`) and
+    /// `update_label` when the label contains a byte outside printable ASCII
+    /// (control characters, DEL, or any non-ASCII UTF-8 byte).
+    InvalidLabel = 37,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -1652,6 +1656,7 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::EmptyLabel`] if `label` is empty.
     /// Returns [`ContractError::LabelTooLong`] if `label` exceeds 128 bytes.
+    /// Returns [`ContractError::InvalidLabel`] if `label` contains anything other than printable ASCII.
     /// Returns [`ContractError::OwnerAlertLimitExceeded`] if the owner is at the configured per-owner alert limit.
     /// Returns [`ContractError::ContractAlertLimitExceeded`] if the target contract is at the configured per-contract alert limit.
     /// Returns [`ContractError::GlobalAlertLimitExceeded`] if the registry is at the configured global alert-count ceiling.
@@ -1678,6 +1683,7 @@ impl AlertRegistry {
         if label.len() > 128 {
             return Err(ContractError::LabelTooLong);
         }
+        Self::assert_valid_label(&label)?;
         Self::assert_valid_webhook_hash(&webhook_hash)?;
 
         Self::validate_rules(&env, &rules)?;
@@ -2299,6 +2305,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the alert owner.
     /// Returns [`ContractError::EmptyLabel`] if `label` is empty.
     /// Returns [`ContractError::LabelTooLong`] if `label` exceeds 128 bytes.
+    /// Returns [`ContractError::InvalidLabel`] if `label` contains anything other than printable ASCII.
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("label"))` with data `(id: u64, caller: Address)`.
@@ -2317,6 +2324,7 @@ impl AlertRegistry {
         if label.len() > 128 {
             return Err(ContractError::LabelTooLong);
         }
+        Self::assert_valid_label(&label)?;
 
         let mut config: AlertConfig = env
             .storage()
@@ -4217,6 +4225,23 @@ impl AlertRegistry {
             }
         }
         Ok(())
+    }
+
+    /// Reject labels containing anything other than printable ASCII (0x20..=0x7E).
+    /// Same character set as alert tags (#570); labels reach dashboards and
+    /// notifications, so control characters and non-ASCII bytes are refused.
+    fn assert_valid_label(label: &String) -> Result<(), ContractError> {
+        let len = label.len() as usize;
+        if len > 128 {
+            return Err(ContractError::LabelTooLong);
+        }
+        let mut buf = [0u8; 128];
+        label.copy_into_slice(&mut buf[..len]);
+        if buf[..len].iter().all(|b| (0x20..=0x7e).contains(b)) {
+            Ok(())
+        } else {
+            Err(ContractError::InvalidLabel)
+        }
     }
 
     /// Reject the all-zero digest, which is never the SHA-256 of a real URL.

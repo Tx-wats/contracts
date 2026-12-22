@@ -7071,6 +7071,69 @@ fn test_set_alert_tags_rejects_empty_or_overlong_tag() {
     assert_eq!(result, Err(Ok(ContractError::InvalidTag)));
 }
 
+// #739: labels get the same printable-ASCII restriction as tags.
+#[test]
+fn test_register_alert_rejects_control_and_non_ascii_label() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    for bad in ["tab\there", "new\nline", "nul\u{0}byte", "del\u{7f}", "naïve"] {
+        let result = client.try_register_alert(
+            &owner,
+            &target,
+            &str(&env, bad),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        assert_eq!(result, Err(Ok(ContractError::InvalidLabel)), "label {bad:?}");
+    }
+
+    // Printable ASCII boundaries (space and tilde) are accepted.
+    let ok = client.try_register_alert(
+        &owner,
+        &target,
+        &str(&env, " Alert ~1! "),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert!(ok.is_ok());
+}
+
+#[test]
+fn test_batch_register_alert_rejects_control_char_label() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let mut bad = alert_input(&env, &owner, &target, "A0");
+    bad.label = str(&env, "A\u{1}0");
+    bad.rules = vec![&env, str(&env, "rule:transfer")];
+    let inputs = vec![&env, bad];
+
+    let result = client.try_batch_register_alert(&inputs);
+    assert_eq!(result, Err(Ok(ContractError::InvalidLabel)));
+    assert_eq!(client.get_alert_count(), 0);
+}
+
+#[test]
+fn test_update_label_rejects_control_char_label() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let result = client.try_update_label(&owner, &id, &str(&env, "Renamed\n"));
+    assert_eq!(result, Err(Ok(ContractError::InvalidLabel)));
+    assert_eq!(client.get_alert(&id).unwrap().label, str(&env, "Alert"));
+}
+
 // ── #605: alert.snooze / alert.tags / alert.renew carry the caller ─────────
 
 #[test]

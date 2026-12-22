@@ -658,11 +658,11 @@ Updates only the label of an existing alert, leaving `rules` and `webhook_hash` 
 |---|---|---|
 | `caller` | `Address` | Must be the alert owner |
 | `config_id` | `u64` | ID of the alert to update |
-| `label` | `String` | New human-readable label (max 128 bytes) |
+| `label` | `String` | New human-readable label (max 128 bytes, printable ASCII only) |
 
 **Returns:** `Result<(), ContractError>`
 
-**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner.
+**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner; `EmptyLabel` if `label` is empty; `LabelTooLong` if `label` exceeds 128 bytes; `InvalidLabel` if `label` contains non-printable or non-ASCII bytes.
 
 **Panics:** if `label` exceeds 128 bytes.
 
@@ -1399,6 +1399,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `NotAWatcher` | 5 | Watcher-gating is enabled and `querier` is not a registered watcher |
 | `InvalidWebhookHash` | 6 | `register_alert`, `update_webhook` or `propose_webhook` called with the all-zero webhook hash (never the SHA-256 of a URL). Wrong lengths cannot occur: hashes are `BytesN<32>`. |
 | `LabelTooLong` | 7 | `label` exceeds 128 bytes |
+| `InvalidLabel` | 37 | `label` contains a byte outside printable ASCII (`0x20..=0x7E`): control characters, DEL, or non-ASCII UTF-8. Raised by `register_alert`, `batch_register_alert` and `update_label`. |
 | `TooManyRules` | 8 | `rules` exceeds `MAX_RULES_PER_ALERT` (`VALID_RULE_DESCRIPTORS.len()`, currently 2) |
 | `InvalidRuleDescriptor` | 9 | A rule is not a recognised descriptor (`rule:transfer`, `rule:mint`) |
 | `OwnerAlertLimitExceeded` | 10 | Owner is at the configured per-owner active alert limit |
