@@ -32,6 +32,8 @@ mod proptests;
 #[cfg(test)]
 #[path = "regression_tests.rs"]
 mod regression_tests;
+#[cfg(test)]
+mod read_policy_tests;
 
 // ── TTL constants ─────────────────────────────────────────────────────────────
 
@@ -1628,16 +1630,50 @@ impl AlertRegistry {
 
     /// Return the ledger at which the alert stops being considered active, or
     /// `None` if no expiry is set (see [`AlertRegistry::set_alert_expiry`]).
-    pub fn get_alert_expiry(env: Env, config_id: u64) -> Option<u32> {
+    ///
+    /// Gated like [`AlertRegistry::get_alert_status`], which reports the same
+    /// `expires_at_ledger`: if a `WatcherRegistry` is configured, `querier`
+    /// must be a registered watcher.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
+    pub fn get_alert_expiry(
+        env: Env,
+        querier: Address,
+        config_id: u64,
+    ) -> Result<Option<u32>, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        Ok(Self::alert_expiry_ledger(&env, config_id))
+    }
+
+    /// Return `true` if the alert has an expiry that is at or before the
+    /// current ledger sequence, i.e. it should be treated as inactive.
+    ///
+    /// Gated for the same reason as [`AlertRegistry::get_alert_expiry`].
+    ///
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
+    pub fn is_alert_expired(
+        env: Env,
+        querier: Address,
+        config_id: u64,
+    ) -> Result<bool, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        Ok(Self::alert_is_expired(&env, config_id))
+    }
+
+    /// Ungated expiry lookup for internal callers (no watcher check).
+    fn alert_expiry_ledger(env: &Env, config_id: u64) -> Option<u32> {
         env.storage()
             .persistent()
             .get(&DataKey::AlertExpiry(config_id))
     }
 
-    /// Return `true` if the alert has an expiry that is at or before the
-    /// current ledger sequence, i.e. it should be treated as inactive.
-    pub fn is_alert_expired(env: Env, config_id: u64) -> bool {
-        match Self::get_alert_expiry(env.clone(), config_id) {
+    /// Ungated expiry check for internal callers (no watcher check).
+    fn alert_is_expired(env: &Env, config_id: u64) -> bool {
+        match Self::alert_expiry_ledger(env, config_id) {
             Some(until) => until <= env.ledger().sequence(),
             None => false,
         }
@@ -3614,7 +3650,7 @@ impl AlertRegistry {
                 cfg.active
                     && !Self::is_alert_suspended(&env, config_id)
                     && !Self::is_snoozed(&env, config_id)
-                    && !Self::is_alert_expired(env.clone(), config_id)
+                    && !Self::alert_is_expired(&env, config_id)
             }))
     }
 
@@ -3659,7 +3695,7 @@ impl AlertRegistry {
             .map(|config| {
                 let is_suspended = Self::is_alert_suspended(&env, config_id);
                 let is_snoozed = Self::is_snoozed(&env, config_id);
-                let is_expired = Self::is_alert_expired(env.clone(), config_id);
+                let is_expired = Self::alert_is_expired(&env, config_id);
                 let is_currently_active = config.active && !is_suspended && !is_snoozed && !is_expired;
 
                 AlertStatus {
@@ -4169,7 +4205,7 @@ impl AlertRegistry {
 
         for alert in alerts.iter() {
             if alert.active {
-                if let Some(expiry) = Self::get_alert_expiry(env.clone(), alert.id) {
+                if let Some(expiry) = Self::alert_expiry_ledger(&env, alert.id) {
                     if current_ledger <= expiry {
                         actual_active = actual_active.saturating_add(1);
                     }
@@ -5063,7 +5099,7 @@ impl AlertRegistry {
             {
                 if cfg.active
                     && !Self::is_snoozed(env, id)
-                    && !Self::is_alert_expired(env.clone(), id)
+                    && !Self::alert_is_expired(env, id)
                     && !Self::is_alert_suspended(env, id)
                 {
                     out.push_back(cfg);

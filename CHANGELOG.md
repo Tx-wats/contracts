@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed — alert-registry error-code collisions
 
+### Changed — alert-registry expiry reads are gated
+
+- **`get_alert_expiry` and `is_alert_expired` now take a `querier` argument** and,
+  when a `WatcherRegistry` is configured, reject non-watchers with `NotAWatcher`, the
+  same as `get_alert_status`, which reports the same expiry. `is_alert_expired` now
+  returns `Result<bool, ContractError>` and `get_alert_expiry` returns
+  `Result<Option<u32>, ContractError>`. Callers must pass a `querier`. The per-owner
+  and per-contract counts stay public; see "Read access policy" in `docs/alert-registry.md`.
+
 ### Fixed — alert-registry shared tag index griefing
 
 - **Tag index scoped per owner.** `DataKey::TagIndex` is keyed by `(owner, tag)` and
