@@ -2440,6 +2440,24 @@ impl AlertRegistry {
         Ok(Self::recount_contract_index(&env, &target))
     }
 
+    /// Remove IDs from `tag`'s tag index whose alert record no longer exists
+    /// (it was removed or expired), leaving only IDs that still tag a live
+    /// alert. Callable by anyone and requires no auth: it only removes entries
+    /// that point at nothing.
+    ///
+    /// Use this to clean tag indexes that still hold IDs of alerts removed
+    /// before the tag-index cleanup fix landed (#713).
+    ///
+    /// # Returns
+    /// The number of stale IDs removed.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::Paused`] while the contract is paused.
+    pub fn prune_stale_tag_index(env: Env, tag: String) -> Result<u32, ContractError> {
+        Self::assert_not_paused(&env)?;
+        Ok(Self::remove_stale_from_tag_index(&env, &tag))
+    }
+
     /// The owner-index position the next [`AlertRegistry::prune_expired_alerts`]
     /// pass resumes from, or `None` if no prune scan is in progress.
     #[must_use]
@@ -4560,6 +4578,32 @@ impl AlertRegistry {
         }
     }
 
+    /// Drop IDs from `tag`'s tag index whose alert record no longer exists,
+    /// rewriting the index with only the IDs that still tag a live alert.
+    /// Returns the number of stale IDs removed.
+    fn remove_stale_from_tag_index(env: &Env, tag: &String) -> u32 {
+        let ids = Self::tag_index(env, tag);
+        let mut kept: Vec<u64> = vec![env];
+        for id in ids.iter() {
+            if env.storage().persistent().has(&DataKey::Alert(id)) {
+                kept.push_back(id);
+            }
+        }
+        let dropped = ids.len() - kept.len();
+        if dropped > 0 {
+            let key = DataKey::TagIndex(tag.clone());
+            if kept.is_empty() {
+                env.storage().persistent().remove(&key);
+            } else {
+                env.storage().persistent().set(&key, &kept);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, DEFAULT_TTL, DEFAULT_TTL);
+            }
+        }
+        dropped
+    }
+
     /// Clears every tag stored for `config_id`: removes the alert from each
     /// tag's [`DataKey::TagIndex`] and deletes its [`DataKey::AlertTags`]
     /// entry. Returns the number of tags that were cleared (#575, #576).
@@ -4609,9 +4653,7 @@ impl AlertRegistry {
         env.storage()
             .persistent()
             .remove(&DataKey::AlertExpiry(config_id));
-        env.storage()
-            .persistent()
-            .remove(&DataKey::AlertTags(config_id));
+        Self::clear_alert_tags(env, config_id);
         env.storage()
             .persistent()
             .remove(&DataKey::SnoozeUntil(config_id));
