@@ -7011,6 +7011,85 @@ fn test_set_and_get_alert_tags() {
 }
 
 #[test]
+fn test_remove_alert_clears_tag_index() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
+    client.set_alert_tags(&owner, &id, &tags);
+    for tag in tags.iter() {
+        assert_eq!(client.get_alert_ids_by_tag(tag), vec![&env, id]);
+    }
+
+    client.remove_alert(&owner, &id);
+
+    for tag in tags.iter() {
+        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 0);
+    }
+}
+
+#[test]
+fn test_batch_remove_alert_clears_tag_index() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let mut ids: Vec<u64> = vec![&env];
+    let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
+    for _ in 0..3u32 {
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        ids.push_back(id);
+        client.set_alert_tags(&owner, &id, &tags);
+    }
+    for tag in tags.iter() {
+        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 3);
+    }
+
+    client.batch_remove_alert(&owner, &ids);
+
+    for tag in tags.iter() {
+        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 0);
+    }
+}
+
+#[test]
+fn test_admin_remove_alert_clears_tag_index() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
+    client.set_alert_tags(&owner, &id, &tags);
+    for tag in tags.iter() {
+        assert_eq!(client.get_alert_ids_by_tag(tag), vec![&env, id]);
+    }
+
+    client.remove_alert_by_admin(&admin, &id);
+
+    for tag in tags.iter() {
+        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 0);
+    }
+}
+
+#[test]
 fn test_set_alert_tags_rejects_non_owner() {
     let (env, _admin, client) = setup();
     let owner = Address::generate(&env);
