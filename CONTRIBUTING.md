@@ -235,6 +235,7 @@ fn main() {
 
 - **`docs/` directory:** Reserved strictly for durable, evergreen reference material (e.g., architecture guides, storage layouts, event catalogs, protocol specifications, API references).
 - **PR summaries & changelog notes:** Do not commit temporary per-PR summaries or change descriptions directly into `docs/`. PR details belong in GitHub pull request descriptions, and notable changes should be added to `CHANGELOG.md`.
+- **Changelog required for contract changes:** A PR that changes `contracts/<crate>/src/**/*.rs` (test-only modules excluded) must also update `CHANGELOG.md`. This is enforced by `.github/workflows/changelog.yml`. If the change has no user-visible effect, add the `skip-changelog` label to the PR to opt out.
 - **No write-ups at the repo root:** Do not add clippy reports, audit write-ups, fix summaries, or similar files at the repository root or under `docs/`. They go stale as soon as the PR merges. Put that detail in the PR description, and move anything that stays true into `CONTRIBUTING.md`, `docs/testing.md`, or `CHANGELOG.md`.
 
 ## Cutting a Release
