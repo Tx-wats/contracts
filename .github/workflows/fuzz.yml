@@ -12,6 +12,8 @@ env:
   # #631 — pin a dated nightly so a moving nightly can't break the job
   # out from under us overnight.
   FUZZ_NIGHTLY: nightly-2026-10-01
+  # Issue #797 — pinned tool version; bump deliberately.
+  CARGO_FUZZ_VERSION: "0.13.1"
 
 jobs:
   fuzz:
@@ -39,8 +41,17 @@ jobs:
           key: ${{ runner.os }}-cargo-fuzz-${{ env.FUZZ_NIGHTLY }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-fuzz-${{ env.FUZZ_NIGHTLY }}-
 
+      # Issue #797 — pinned cargo-fuzz, binary cached per version.
+      - name: Cache cargo-fuzz binary
+        id: cargo-fuzz-cache
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: ${{ runner.os }}-cargo-fuzz-bin-${{ env.CARGO_FUZZ_VERSION }}
+
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
 
       # ── alert-registry (#427 original targets) ─────────────────────────────
       - name: Build alert-registry fuzz targets
