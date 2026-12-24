@@ -1,16 +1,13 @@
 #![no_main]
 
 use alert_registry::rule_params::{parse_min_param, MAX_RULE_LEN};
+use alert_registry::VALID_RULE_DESCRIPTORS;
 use libfuzzer_sys::fuzz_target;
 
-/// All base descriptors recognised by the contract.
-const BASES: &[&str] = &[
-    "rule:transfer",
-    "rule:mint",
-    "rule:burn",
-    "rule:approve",
-    "rule:clawback",
-];
+/// All base descriptors recognised by the contract (#775): imported directly
+/// from the contract's own constant instead of a hand-copied list, so this
+/// harness can't silently drift if a descriptor is ever added or removed.
+const BASES: &[&str] = &VALID_RULE_DESCRIPTORS;
 
 fuzz_target!(|data: &[u8]| {
     // Reject inputs that exceed the declared max length — the contract never

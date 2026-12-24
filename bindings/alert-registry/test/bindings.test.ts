@@ -7,6 +7,7 @@ import {
   Client,
   networks,
 } from "../dist/index.js";
+import { iterateAlertsByOwner, type AlertPaginationClient } from "../src/index.js";
 
 describe("AlertRegistry bindings", () => {
   const testnetConfig = {
@@ -55,5 +56,57 @@ describe("AlertRegistry bindings", () => {
     expect(typeof client.update_webhook).toBe("function");
     expect(typeof client.remove_alert).toBe("function");
     expect(typeof client.initialize).toBe("function");
+  });
+
+  describe("iterateAlertsByOwner (#772)", () => {
+    function makeMockClient(
+      alerts: { owner: string; label: string }[],
+    ): AlertPaginationClient<{ owner: string; label: string }> {
+      return {
+        get_non_removed_alert_count: async () => alerts.length,
+        get_alerts_by_owner_paginated: async ({ offset, limit }) =>
+          alerts.slice(offset, offset + limit),
+      };
+    }
+
+    it("yields every alert across multiple pages", async () => {
+      const alerts = Array.from({ length: 5 }, (_, i) => ({
+        owner: "GOWNER",
+        label: `alert-${i}`,
+      }));
+      const client = makeMockClient(alerts);
+      const seen: string[] = [];
+      for await (const alert of iterateAlertsByOwner(client, "GQUERIER", "GOWNER", 2)) {
+        seen.push(alert.label);
+      }
+      expect(seen).toEqual(alerts.map((a) => a.label));
+    });
+
+    it("does not stop early when a page is shorter than pageSize mid-list", async () => {
+      // Simulates an index slot whose AlertConfig expired out of persistent
+      // storage: the page fetcher returns fewer entries than requested even
+      // though more entries exist later in the index. A naive
+      // "page shorter than pageSize -> done" iterator would stop here and
+      // silently drop the remaining alert.
+      const allLabels = ["first", "second", "third"];
+      const client: AlertPaginationClient<{ owner: string; label: string }> = {
+        get_non_removed_alert_count: async () => allLabels.length,
+        get_alerts_by_owner_paginated: async ({ offset, limit }) => {
+          if (offset === 0) {
+            // First page of size 2 returns only 1 entry (one slot skipped).
+            return [{ owner: "GOWNER", label: allLabels[0] }];
+          }
+          return allLabels.slice(offset, offset + limit).map((label) => ({
+            owner: "GOWNER",
+            label,
+          }));
+        },
+      };
+      const seen: string[] = [];
+      for await (const alert of iterateAlertsByOwner(client, "GQUERIER", "GOWNER", 2)) {
+        seen.push(alert.label);
+      }
+      expect(seen).toEqual(["first", "third"]);
+    });
   });
 });

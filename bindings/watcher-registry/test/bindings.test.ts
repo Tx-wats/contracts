@@ -2,7 +2,13 @@ import { describe, it, expect, vi } from "vitest";
 
 // The watcher-registry has a hand-maintained src/index.ts that re-exports
 // from the generated bindings and adds a networks config map.
-import { Client, networks, getNetwork } from "../src/index.js";
+import {
+  Client,
+  networks,
+  getNetwork,
+  iterateWatchers,
+  type WatcherPaginationClient,
+} from "../src/index.js";
 import {
   setGuardian,
   proposeAdminAction,
@@ -178,5 +184,54 @@ describe("WatcherRegistry bindings", () => {
 
   it("getNetwork rejects the empty mainnet placeholder", () => {
     expect(() => getNetwork("mainnet")).toThrow(/not deployed on "mainnet"/);
+  });
+
+  describe("iterateWatchers (#772)", () => {
+    function makeMockClient(watchers: string[], pageSize: number): WatcherPaginationClient {
+      return {
+        get_watcher_count: async () => watchers.length,
+        get_watchers_paginated: async ({ offset, limit }) =>
+          watchers.slice(offset, Math.min(offset + limit, offset + pageSize)),
+      };
+    }
+
+    it("yields every watcher across multiple pages", async () => {
+      const watchers = Array.from({ length: 7 }, (_, i) => `W${i}`);
+      const client = makeMockClient(watchers, 3);
+      const seen: string[] = [];
+      for await (const w of iterateWatchers(client, 3)) {
+        seen.push(w);
+      }
+      expect(seen).toEqual(watchers);
+    });
+
+    it("yields nothing when there are no watchers", async () => {
+      const client = makeMockClient([], 50);
+      const seen: string[] = [];
+      for await (const w of iterateWatchers(client, 50)) {
+        seen.push(w);
+      }
+      expect(seen).toEqual([]);
+    });
+
+    it("stops based on the real total rather than a short page", async () => {
+      // get_watcher_count is the source of truth; the mock's page fetcher is
+      // never asked to serve an offset beyond it.
+      const watchers = ["A", "B"];
+      let maxOffsetRequested = -1;
+      const client: WatcherPaginationClient = {
+        get_watcher_count: async () => watchers.length,
+        get_watchers_paginated: async ({ offset, limit }) => {
+          maxOffsetRequested = Math.max(maxOffsetRequested, offset);
+          return watchers.slice(offset, offset + limit);
+        },
+      };
+      const seen: string[] = [];
+      for await (const w of iterateWatchers(client, 5)) {
+        seen.push(w);
+      }
+      expect(seen).toEqual(watchers);
+      expect(maxOffsetRequested).toBe(0);
+    });
   });
 });
