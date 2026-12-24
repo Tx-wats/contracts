@@ -16,6 +16,22 @@ npm install @tx-wats/watcher-registry-bindings @stellar/stellar-sdk
 
 > **Note:** the npm packages are published by CI on the first tagged release. Until then, generate the bindings locally with `make bindings-watcher` from the repository root.
 
+### Release candidates
+
+Prerelease versions (tags with a suffix, such as `v1.0.0-rc.1`) are published under the `next` dist-tag, not `latest`. A plain `npm install` always gets the latest stable release.
+
+To opt in to a release candidate, install it explicitly:
+
+```bash
+# Install the current release candidate
+npm install @tx-wats/watcher-registry-bindings@next @stellar/stellar-sdk
+
+# Or pin an exact prerelease version
+npm install @tx-wats/watcher-registry-bindings@1.0.0-rc.1 @stellar/stellar-sdk
+```
+
+To see which versions exist, run `npm view @tx-wats/watcher-registry-bindings versions` and `npm view @tx-wats/watcher-registry-bindings dist-tags`.
+
 ## Usage
 
 ```typescript
