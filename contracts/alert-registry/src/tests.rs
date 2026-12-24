@@ -1694,7 +1694,12 @@ fn test_confirm_webhook_promotes_pending_hash() {
 
     client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
 
-    assert_eq!(client.try_confirm_webhook(&owner, &id).unwrap(), Ok(()));
+    assert_eq!(
+        client
+            .try_confirm_webhook(&owner, &id, &hash64c(&env, 'b'))
+            .unwrap(),
+        Ok(())
+    );
 
     let cfg = client.get_alert(&owner, &id).unwrap();
     // Live hash must now be the new one
@@ -1720,7 +1725,7 @@ fn test_confirm_webhook_no_pending_returns_error() {
 
     assert_eq!(
         client
-            .try_confirm_webhook(&owner, &id)
+            .try_confirm_webhook(&owner, &id, &hash64(&env))
             .unwrap_err()
             .unwrap(),
         ContractError::NoPendingWebhook
@@ -1772,7 +1777,7 @@ fn test_confirm_webhook_unauthorized() {
 
     assert_eq!(
         client
-            .try_confirm_webhook(&attacker, &id)
+            .try_confirm_webhook(&attacker, &id, &hash64c(&env, 'b'))
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -1802,7 +1807,7 @@ fn test_confirm_webhook_not_found() {
 
     assert_eq!(
         client
-            .try_confirm_webhook(&caller, &999u64)
+            .try_confirm_webhook(&caller, &999u64, &hash64(&env))
             .unwrap_err()
             .unwrap(),
         ContractError::AlertNotFound
@@ -1906,14 +1911,14 @@ fn test_webhook_rotation_full_cycle() {
 
     // First rotation
     client.propose_webhook(&owner, &id, &hash64c(&env, 'q'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'q'));
     let cfg = client.get_alert(&owner, &id).unwrap();
     assert_eq!(cfg.webhook_hash, hash64c(&env, 'q'));
     assert!(cfg.pending_webhook_hash.is_none());
 
     // Second rotation
     client.propose_webhook(&owner, &id, &hash64c(&env, 'r'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'r'));
     let cfg = client.get_alert(&owner, &id).unwrap();
     assert_eq!(cfg.webhook_hash, hash64c(&env, 'r'));
     assert!(cfg.pending_webhook_hash.is_none());
@@ -1955,9 +1960,49 @@ fn test_confirm_webhook_emits_event() {
     );
 
     client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'b'));
 
     assert!(!env.events().all().is_empty());
+}
+
+// confirm_webhook — a re-proposal that lands after the signer reviewed B is
+// rejected with WebhookHashMismatch, and C is left staged, not promoted
+#[test]
+fn test_confirm_webhook_rejects_hash_replaced_after_review() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64c(&env, 'a'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    // Signer reviews proposal B...
+    client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
+    // ...then a re-proposal of C overwrites it before the confirm executes.
+    client.propose_webhook(&owner, &id, &hash64c(&env, 'c'));
+
+    assert_eq!(
+        client
+            .try_confirm_webhook(&owner, &id, &hash64c(&env, 'b'))
+            .unwrap_err()
+            .unwrap(),
+        ContractError::WebhookHashMismatch
+    );
+    let cfg = client.get_alert(&owner, &id).unwrap();
+    assert_eq!(cfg.webhook_hash, hash64c(&env, 'a'));
+    assert_eq!(cfg.pending_webhook_hash, Some(hash64c(&env, 'c')));
+
+    // Confirming the hash that is actually staged succeeds.
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'c'));
+    assert_eq!(
+        client.get_alert(&owner, &id).unwrap().webhook_hash,
+        hash64c(&env, 'c')
+    );
 }
 
 // update_label emits a label event
@@ -2123,7 +2168,7 @@ fn test_webhook_rotation_refreshes_owner_and_contract_index_ttl() {
     });
 
     client.propose_webhook(&owner, &id, &hash64c(&env, 'z'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'z'));
 
     let owner_ttl = env.as_contract(&client.address, || {
         env.storage()
@@ -2804,7 +2849,7 @@ fn test_updated_ledger_tracked_on_all_mutations() {
 
     // confirm_webhook
     env.ledger().with_mut(|li| li.sequence_number = 60);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'p'));
     assert_eq!(client.get_alert(&owner, &id).unwrap().updated_ledger, 60);
 
     // propose and cancel_webhook_proposal
@@ -3341,6 +3386,273 @@ fn test_batch_remove_alert_not_found() {
             .unwrap_err()
             .unwrap(),
         ContractError::AlertNotFound
+    );
+}
+
+// ── Bulk webhook rotation — batch_propose_webhook / batch_confirm_webhook ──
+
+fn rotation(config_id: u64, webhook_hash: soroban_sdk::BytesN<32>) -> WebhookRotationInput {
+    WebhookRotationInput {
+        config_id,
+        webhook_hash,
+    }
+}
+
+fn register_two_alerts(
+    env: &Env,
+    client: &AlertRegistryClient<'static>,
+    owner: &Address,
+) -> (u64, u64) {
+    let target = Address::generate(env);
+    let id1 = client.register_alert(
+        owner,
+        &target,
+        &str(env, "A"),
+        &hash64c(env, 'a'),
+        &vec![env, str(env, "rule:transfer")],
+    );
+    let id2 = client.register_alert(
+        owner,
+        &target,
+        &str(env, "B"),
+        &hash64c(env, 'a'),
+        &vec![env, str(env, "rule:transfer")],
+    );
+    (id1, id2)
+}
+
+#[test]
+fn test_batch_propose_webhook_stages_all_and_keeps_live_hash() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    client.batch_propose_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+
+    for (id, staged) in [(id1, 'b'), (id2, 'c')] {
+        let cfg = client.get_alert(&owner, &id).unwrap();
+        // Two-phase guarantee: the live hash is untouched until confirmation.
+        assert_eq!(cfg.webhook_hash, hash64c(&env, 'a'));
+        assert_eq!(cfg.pending_webhook_hash, Some(hash64c(&env, staged)));
+    }
+}
+
+#[test]
+fn test_batch_confirm_webhook_promotes_all() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    client.batch_propose_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+    client.batch_confirm_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+
+    let cfg1 = client.get_alert(&owner, &id1).unwrap();
+    assert_eq!(cfg1.webhook_hash, hash64c(&env, 'b'));
+    assert!(cfg1.pending_webhook_hash.is_none());
+    let cfg2 = client.get_alert(&owner, &id2).unwrap();
+    assert_eq!(cfg2.webhook_hash, hash64c(&env, 'c'));
+    assert!(cfg2.pending_webhook_hash.is_none());
+}
+
+#[test]
+fn test_batch_propose_webhook_rolls_back_on_missing_alert() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, _id2) = register_two_alerts(&env, &client, &owner);
+
+    let err = client
+        .try_batch_propose_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(999u64, hash64c(&env, 'c')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::AlertNotFound);
+
+    // The valid first entry must not have been staged.
+    assert!(client
+        .get_alert(&owner, &id1)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+}
+
+#[test]
+fn test_batch_propose_webhook_rolls_back_on_live_hash_noop() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    // Entry 2 proposes the already-live hash, which is rejected as a no-op.
+    let err = client
+        .try_batch_propose_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'a')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::NoopWebhookRotation);
+
+    assert!(client
+        .get_alert(&owner, &id1)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+    assert!(client
+        .get_alert(&owner, &id2)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+}
+
+#[test]
+fn test_batch_propose_webhook_unauthorized_rolls_back() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let attacker = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    let err = client
+        .try_batch_propose_webhook(
+            &attacker,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'c')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::Unauthorized);
+
+    assert!(client
+        .get_alert(&owner, &id1)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+    assert!(client
+        .get_alert(&owner, &id2)
+        .unwrap()
+        .pending_webhook_hash
+        .is_none());
+}
+
+#[test]
+fn test_batch_confirm_webhook_rolls_back_on_hash_mismatch() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    client.batch_propose_webhook(
+        &owner,
+        &vec![
+            &env,
+            rotation(id1, hash64c(&env, 'b')),
+            rotation(id2, hash64c(&env, 'c')),
+        ],
+    );
+
+    // Entry 2 expects a hash the signer never reviewed.
+    let err = client
+        .try_batch_confirm_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'x')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::WebhookHashMismatch);
+
+    // Nothing promoted: both rotations are still pending, live hashes unchanged.
+    for (id, staged) in [(id1, 'b'), (id2, 'c')] {
+        let cfg = client.get_alert(&owner, &id).unwrap();
+        assert_eq!(cfg.webhook_hash, hash64c(&env, 'a'));
+        assert_eq!(cfg.pending_webhook_hash, Some(hash64c(&env, staged)));
+    }
+}
+
+#[test]
+fn test_batch_confirm_webhook_rolls_back_when_one_has_no_pending() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let (id1, id2) = register_two_alerts(&env, &client, &owner);
+
+    // Only id1 is staged.
+    client.propose_webhook(&owner, &id1, &hash64c(&env, 'b'));
+
+    let err = client
+        .try_batch_confirm_webhook(
+            &owner,
+            &vec![
+                &env,
+                rotation(id1, hash64c(&env, 'b')),
+                rotation(id2, hash64c(&env, 'c')),
+            ],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, ContractError::NoPendingWebhook);
+
+    let cfg1 = client.get_alert(&owner, &id1).unwrap();
+    assert_eq!(cfg1.webhook_hash, hash64c(&env, 'a'));
+    assert_eq!(cfg1.pending_webhook_hash, Some(hash64c(&env, 'b')));
+}
+
+#[test]
+fn test_batch_webhook_rotation_rejects_oversized_batch() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+
+    let mut rotations: Vec<WebhookRotationInput> = vec![&env];
+    for i in 0..(MAX_WEBHOOK_ROTATIONS_PER_CALL + 1) {
+        rotations.push_back(rotation(u64::from(i) + 1, hash64c(&env, 'b')));
+    }
+
+    assert_eq!(
+        client
+            .try_batch_propose_webhook(&owner, &rotations)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::TooManyWebhookRotations
+    );
+    assert_eq!(
+        client
+            .try_batch_confirm_webhook(&owner, &rotations)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::TooManyWebhookRotations
     );
 }
 
@@ -5349,7 +5661,7 @@ fn test_confirm_webhook_requires_auth() {
     );
     client.propose_webhook(&owner, &id, &hash64c(&env, 'p'));
     env.set_auths(&[]);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'p'));
 }
 
 #[test]
@@ -6967,7 +7279,7 @@ fn test_confirm_webhook_expires_after_window() {
         .with_mut(|li| li.sequence_number = 100 + WEBHOOK_PROPOSAL_EXPIRY_LEDGERS + 1);
     assert_eq!(
         client
-            .try_confirm_webhook(&owner, &id)
+            .try_confirm_webhook(&owner, &id, &hash64c(&env, 'b'))
             .unwrap_err()
             .unwrap(),
         ContractError::WebhookProposalExpired
@@ -6991,7 +7303,7 @@ fn test_confirm_webhook_succeeds_at_window_boundary() {
 
     env.ledger()
         .with_mut(|li| li.sequence_number = 100 + WEBHOOK_PROPOSAL_EXPIRY_LEDGERS);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'b'));
     assert_eq!(
         client.get_alert(&owner, &id).unwrap().webhook_hash,
         hash64c(&env, 'b')
@@ -7015,7 +7327,7 @@ fn test_reproposing_after_expiry_resets_window() {
     env.ledger()
         .with_mut(|li| li.sequence_number = 100 + WEBHOOK_PROPOSAL_EXPIRY_LEDGERS + 1);
     client.propose_webhook(&owner, &id, &hash64c(&env, 'c'));
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'c'));
     assert_eq!(
         client.get_alert(&owner, &id).unwrap().webhook_hash,
         hash64c(&env, 'c')
@@ -8078,4 +8390,255 @@ fn test_set_alert_tags_rejects_non_printable_bytes() {
 
     // A printable ASCII tag is still accepted.
     client.set_alert_tags(&owner, &id, &vec![&env, str(&env, "valid-tag 1")]);
+}
+
+// ── Per-owner alert limit overrides ───────────────────────────────────
+
+#[test]
+fn test_owner_alert_limit_override_raises_only_that_owner() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+
+    let big = Address::generate(&env);
+    let small = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &big, &3u32);
+
+    for (label, c) in [("Big1", '1'), ("Big2", '2'), ("Big3", '3')] {
+        client.register_alert(
+            &big,
+            &target,
+            &str(&env, label),
+            &hash64c(&env, c),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+    }
+
+    client.register_alert(
+        &small,
+        &target,
+        &str(&env, "Small1"),
+        &hash64c(&env, '4'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let result = client.try_register_alert(
+        &small,
+        &target,
+        &str(&env, "Small2"),
+        &hash64c(&env, '5'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_can_lower_below_global() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &owner, &1u32);
+
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert1"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let result = client.try_register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert2"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_zero_is_unlimited_for_owner() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &owner, &0u32);
+
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert1"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert2"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+}
+
+#[test]
+fn test_clear_owner_alert_limit_restores_global_limit() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    client.set_owner_alert_limit(&admin, &owner, &5u32);
+    assert_eq!(client.get_owner_alert_limit_override(&owner), Some(5u32));
+
+    client.clear_owner_alert_limit(&admin, &owner);
+    assert_eq!(client.get_owner_alert_limit_override(&owner), None);
+
+    client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert1"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let result = client.try_register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert2"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_applies_to_alert_transfer() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &1u32);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    // The recipient already holds one alert, so the global limit of 1 is full.
+    client.register_alert(
+        &recipient,
+        &target,
+        &str(&env, "Own"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let id = client.register_alert(
+        &sender,
+        &target,
+        &str(&env, "Moved"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    client.propose_alert_transfer(&sender, &id, &recipient);
+
+    client.set_owner_alert_limit(&admin, &recipient, &2u32);
+    client.accept_alert_transfer(&recipient, &id);
+}
+
+#[test]
+fn test_owner_alert_limit_override_blocks_alert_transfer() {
+    let (env, admin, client) = setup();
+    client.set_per_owner_alert_limit(&admin, &5u32);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    client.register_alert(
+        &recipient,
+        &target,
+        &str(&env, "Own"),
+        &hash64c(&env, '1'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let id = client.register_alert(
+        &sender,
+        &target,
+        &str(&env, "Moved"),
+        &hash64c(&env, '2'),
+        &vec![&env, str(&env, "rule:mint")],
+    );
+    client.propose_alert_transfer(&sender, &id, &recipient);
+
+    client.set_owner_alert_limit(&admin, &recipient, &1u32);
+    let result = client.try_accept_alert_transfer(&recipient, &id);
+    assert_eq!(result, Err(Ok(ContractError::OwnerAlertLimitExceeded)));
+}
+
+#[test]
+fn test_owner_alert_limit_override_requires_admin() {
+    let (env, _admin, client) = setup();
+    let attacker = Address::generate(&env);
+    let owner = Address::generate(&env);
+
+    assert_eq!(
+        client
+            .try_set_owner_alert_limit(&attacker, &owner, &9u32)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::Unauthorized
+    );
+    assert_eq!(
+        client
+            .try_clear_owner_alert_limit(&attacker, &owner)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::Unauthorized
+    );
+}
+
+#[test]
+fn test_owner_alert_limit_override_rejected_while_paused() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    client.pause(&admin);
+
+    assert_eq!(
+        client.try_set_owner_alert_limit(&admin, &owner, &9u32),
+        Err(Ok(ContractError::Paused))
+    );
+    assert_eq!(
+        client.try_clear_owner_alert_limit(&admin, &owner),
+        Err(Ok(ContractError::Paused))
+    );
+}
+
+#[test]
+fn test_owner_alert_limit_override_emits_set_and_clear_events() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+
+    client.set_owner_alert_limit(&admin, &owner, &7u32);
+    let events = env.events().all();
+    let set_event = events
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("admin")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("ownerlim")
+        })
+        .expect("admin.ownerlim event must be emitted on set");
+    let (emitted_admin, emitted_owner, limit): (Address, Address, Option<u32>) =
+        soroban_sdk::FromVal::from_val(&env, &set_event.2);
+    assert_eq!(emitted_admin, admin);
+    assert_eq!(emitted_owner, owner);
+    assert_eq!(limit, Some(7u32));
+
+    client.clear_owner_alert_limit(&admin, &owner);
+    let events = env.events().all();
+    let clear_event = events
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("admin")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("ownerlim")
+        })
+        .expect("admin.ownerlim event must be emitted on clear");
+    let (_, emitted_owner, limit): (Address, Address, Option<u32>) =
+        soroban_sdk::FromVal::from_val(&env, &clear_event.2);
+    assert_eq!(emitted_owner, owner);
+    assert_eq!(limit, None);
 }

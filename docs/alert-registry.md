@@ -335,6 +335,52 @@ Returns the configured per-owner active alert limit, or `0` if no limit is set.
 
 ---
 
+### `set_owner_alert_limit`
+
+Overrides the per-owner alert limit for one owner. The override replaces the
+global limit for that owner only, and applies to both registration and incoming
+alert transfers. A value of `0` makes the owner unlimited.
+
+**Requires auth:** `admin`
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `admin` | `Address` | Current admin address |
+| `owner` | `Address` | Owner to override |
+| `limit` | `u32` | New limit for `owner`; `0` = unlimited |
+
+**Returns:** nothing
+
+---
+
+### `clear_owner_alert_limit`
+
+Removes the per-owner override for an owner, so they revert to the global
+per-owner limit.
+
+**Requires auth:** `admin`
+
+**Parameters**
+
+| Name | Type | Description |
+|---|---|---|
+| `admin` | `Address` | Current admin address |
+| `owner` | `Address` | Owner whose override is removed |
+
+**Returns:** nothing
+
+---
+
+### `get_owner_alert_limit_override`
+
+Returns the per-owner override for `owner`, or `None` if the owner uses the global limit.
+
+**Returns:** `Option<u32>`
+
+---
+
 ### `remove_alert_by_admin`
 
 Removes any alert config by ID. Requires admin auth.
@@ -720,6 +766,8 @@ Calling `propose_webhook` again before confirming overwrites the previous pendin
 
 Step 2 of the two-step webhook rotation flow. Promotes `pending_webhook_hash` to `webhook_hash` and clears the pending field. Returns `NoPendingWebhook` if no rotation is in progress.
 
+`expected_hash` must equal the staged `pending_webhook_hash` the signer reviewed. If a re-proposal replaced it in the meantime, the call fails with `WebhookHashMismatch` (38) and nothing is promoted. Re-read the alert and confirm the hash that is now staged.
+
 **Requires auth:** `caller` (must match `owner` of the config)
 
 **Parameters**
@@ -728,10 +776,11 @@ Step 2 of the two-step webhook rotation flow. Promotes `pending_webhook_hash` to
 |---|---|---|
 | `caller` | `Address` | Must be the alert owner |
 | `config_id` | `u64` | ID of the alert to confirm rotation for |
+| `expected_hash` | `BytesN<32>` | The staged hash the caller reviewed; must equal `pending_webhook_hash` |
 
 **Returns:** `Result<(), ContractError>`
 
-**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner; `NoPendingWebhook` if no pending hash exists.
+**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner; `NoPendingWebhook` if no pending hash exists; `WebhookHashMismatch` if `expected_hash` is not the staged hash.
 
 **Events:** Emits `(Symbol("alert"), Symbol("wh_conf"))` with data `(id: u64, caller: Address)`.
 

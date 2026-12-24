@@ -234,6 +234,11 @@ pub enum DataKey {
     /// maintained incrementally alongside [`DataKey::AlertTags`] by every
     /// mutator that sets or clears tags (#575).
     TagIndex(String),
+    /// Admin-set per-owner override of the global per-owner alert limit, set via
+    /// [`AlertRegistry::set_owner_alert_limit`] and removed by
+    /// [`AlertRegistry::clear_owner_alert_limit`]. Absent means the owner uses
+    /// the global limit. A stored `0` means the owner is unlimited.
+    OwnerAlertLimit(Address),
 }
 
 /// Keys of the entries in the contract's **instance** storage that are stored
@@ -298,6 +303,10 @@ pub const MAX_TAG_LEN: u32 = 32;
 /// Maximum number of owner-index entries examined by one
 /// [`AlertRegistry::remove_all_alerts`] call (#398).
 pub const MAX_REMOVALS_PER_CALL: u32 = 50;
+
+/// Maximum number of webhook rotations (propose or confirm) accepted by one
+/// `batch_propose_webhook` or `batch_confirm_webhook` call.
+pub const MAX_WEBHOOK_ROTATIONS_PER_CALL: u32 = 50;
 
 /// Errors returned by `AlertRegistry` entry points.
 #[contracterror]
@@ -429,6 +438,13 @@ pub enum ContractError {
     /// tombstones in that window may already be expired, so the client must
     /// discard local state and resync with `since_ledger = 0` (#721).
     FullResyncRequired = 37,
+    /// Returned by `confirm_webhook` when `expected_hash` does not match the
+    /// currently staged webhook hash, meaning the pending rotation was replaced
+    /// after the signer reviewed it. Nothing is promoted.
+    WebhookHashMismatch = 38,
+    /// Returned by `batch_propose_webhook` and `batch_confirm_webhook` when the
+    /// batch holds more than [`MAX_WEBHOOK_ROTATIONS_PER_CALL`] entries.
+    TooManyWebhookRotations = 39,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -511,6 +527,21 @@ pub struct AlertInput {
     pub webhook_hash: BytesN<32>,
     /// Rule identifiers that should trigger the alert.
     pub rules: Vec<String>,
+}
+
+/// One entry for [`AlertRegistry::batch_propose_webhook`] and
+/// [`AlertRegistry::batch_confirm_webhook`].
+///
+/// For a proposal, `webhook_hash` is the new hash to stage. For a confirmation,
+/// it is the staged hash the signer reviewed, as `expected_hash` is in
+/// [`AlertRegistry::confirm_webhook`].
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct WebhookRotationInput {
+    /// ID of the alert whose webhook is being rotated.
+    pub config_id: u64,
+    /// Proposed hash (for proposals) or expected staged hash (for confirmations).
+    pub webhook_hash: BytesN<32>,
 }
 
 /// Comprehensive alert status snapshot including computed active state.
@@ -1326,6 +1357,76 @@ impl AlertRegistry {
             .unwrap_or(0u32)
     }
 
+    /// Override the per-owner alert limit for a single `owner` (admin only).
+    ///
+    /// The override replaces the global limit from
+    /// [`AlertRegistry::set_per_owner_alert_limit`] for `owner` alone, so one
+    /// large integrator can be raised without raising it for everyone. It
+    /// applies to both registration and incoming alert transfers. A value of
+    /// `0` makes `owner` unlimited.
+    /// # Errors
+    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
+    /// Returns [`ContractError::Unauthorized`] if the caller is not the admin.
+    /// Returns [`ContractError::Paused`] while the contract is paused.
+    /// # Events
+    /// Emits `(Symbol("admin"), Symbol("ownerlim"))` with data
+    /// `(admin: Address, owner: Address, limit: Option<u32>)`, where `Some(limit)` is the new override.
+    pub fn set_owner_alert_limit(
+        env: Env,
+        admin: Address,
+        owner: Address,
+        limit: u32,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+        Self::assert_not_paused(&env)?;
+        let key = DataKey::OwnerAlertLimit(owner.clone());
+        env.storage().persistent().set(&key, &limit);
+        env.storage().persistent().extend_ttl(&key, MAX_TTL, MAX_TTL);
+
+        env.events().publish(
+            (symbol_short!("admin"), symbol_short!("ownerlim")),
+            (admin, owner, Option::<u32>::Some(limit)),
+        );
+        Ok(())
+    }
+
+    /// Remove the per-owner limit override for `owner` (admin only), so `owner`
+    /// reverts to the global per-owner alert limit.
+    /// # Errors
+    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
+    /// Returns [`ContractError::Unauthorized`] if the caller is not the admin.
+    /// Returns [`ContractError::Paused`] while the contract is paused.
+    /// # Events
+    /// Emits `(Symbol("admin"), Symbol("ownerlim"))` with data
+    /// `(admin: Address, owner: Address, limit: Option<u32>)`, where `None` means the override was cleared.
+    pub fn clear_owner_alert_limit(
+        env: Env,
+        admin: Address,
+        owner: Address,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+        Self::assert_not_paused(&env)?;
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerAlertLimit(owner.clone()));
+
+        env.events().publish(
+            (symbol_short!("admin"), symbol_short!("ownerlim")),
+            (admin, owner, Option::<u32>::None),
+        );
+        Ok(())
+    }
+
+    /// Get the per-owner limit override for `owner`, or `None` if `owner` uses
+    /// the global limit.
+    pub fn get_owner_alert_limit_override(env: Env, owner: Address) -> Option<u32> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::OwnerAlertLimit(owner))
+    }
+
     /// Set a per-contract active alert limit (admin only). A value of `0` means no limit.
     ///
     /// Symmetric to [`AlertRegistry::set_per_owner_alert_limit`]: that limit bounds how many
@@ -2032,7 +2133,18 @@ impl AlertRegistry {
     ) -> Result<(), ContractError> {
         caller.require_auth();
         Self::assert_not_paused(&env)?;
+        Self::stage_webhook(env, caller, config_id, webhook_hash)
+    }
 
+    /// Owner check, validation and staging shared by `propose_webhook` and
+    /// `batch_propose_webhook`. The caller must already be authorized and the
+    /// contract must already be checked for pause.
+    fn stage_webhook(
+        env: Env,
+        caller: Address,
+        config_id: u64,
+        webhook_hash: BytesN<32>,
+    ) -> Result<(), ContractError> {
         let mut config: AlertConfig = env
             .storage()
             .persistent()
@@ -2071,6 +2183,11 @@ impl AlertRegistry {
 
     /// Promote the staged webhook hash to the live one, completing a rotation.
     ///
+    /// `expected_hash` must equal the currently staged hash. The signer reviews
+    /// a specific proposal, so if the staged hash was replaced since then (e.g.
+    /// a re-proposal raced this call) the confirmation is rejected rather than
+    /// promoting a hash the signer never reviewed.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `caller`, who must be the
     /// alert owner.
@@ -2078,6 +2195,8 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::NoPendingWebhook`] if no rotation is in
     /// progress.
+    /// Returns [`ContractError::WebhookHashMismatch`] if `expected_hash` is not
+    /// the staged hash.
     /// Returns [`ContractError::AlertNotFound`] if `config_id` does not exist.
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the owner.
     /// Returns [`ContractError::WebhookProposalExpired`] if the proposal is
@@ -2085,10 +2204,26 @@ impl AlertRegistry {
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("wh_conf"))` with data `(id: u64, caller: Address)`.
-    pub fn confirm_webhook(env: Env, caller: Address, config_id: u64) -> Result<(), ContractError> {
+    pub fn confirm_webhook(
+        env: Env,
+        caller: Address,
+        config_id: u64,
+        expected_hash: BytesN<32>,
+    ) -> Result<(), ContractError> {
         caller.require_auth();
         Self::assert_not_paused(&env)?;
+        Self::promote_webhook(env, caller, config_id, expected_hash)
+    }
 
+    /// Owner check, hash match, expiry check and promotion shared by
+    /// `confirm_webhook` and `batch_confirm_webhook`. The caller must already be
+    /// authorized and the contract must already be checked for pause.
+    fn promote_webhook(
+        env: Env,
+        caller: Address,
+        config_id: u64,
+        expected_hash: BytesN<32>,
+    ) -> Result<(), ContractError> {
         let mut config: AlertConfig = env
             .storage()
             .persistent()
@@ -2101,6 +2236,10 @@ impl AlertRegistry {
             .pending_webhook_hash
             .clone()
             .ok_or(ContractError::NoPendingWebhook)?;
+
+        if pending != expected_hash {
+            return Err(ContractError::WebhookHashMismatch);
+        }
 
         // Reject proposals older than the expiry window (or with no recorded
         // proposal ledger, e.g. staged before this check existed).
@@ -2187,6 +2326,85 @@ impl AlertRegistry {
             (symbol_short!("alert"), symbol_short!("wh_cancel")),
             (config_id, caller),
         );
+        Ok(())
+    }
+
+    /// Stage replacement webhook hashes for several alerts in one call.
+    ///
+    /// Each entry is processed exactly as [`AlertRegistry::propose_webhook`]:
+    /// live hashes are untouched, and each staged rotation emits its own
+    /// `(Symbol("alert"), Symbol("wh_prop"))` event. Soroban invocations are
+    /// atomic, so if any entry fails, none of the entries are staged.
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `caller`, who must own every
+    /// alert in `rotations`.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::TooManyWebhookRotations`] if `rotations` holds more
+    /// than [`MAX_WEBHOOK_ROTATIONS_PER_CALL`] entries.
+    /// Otherwise returns the errors of [`AlertRegistry::propose_webhook`] for the
+    /// first entry that fails, and the whole batch is rolled back.
+    pub fn batch_propose_webhook(
+        env: Env,
+        caller: Address,
+        rotations: Vec<WebhookRotationInput>,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        Self::assert_not_paused(&env)?;
+        if rotations.len() > MAX_WEBHOOK_ROTATIONS_PER_CALL {
+            return Err(ContractError::TooManyWebhookRotations);
+        }
+        for i in 0..rotations.len() {
+            let rotation = rotations.get(i).unwrap();
+            Self::stage_webhook(
+                env.clone(),
+                caller.clone(),
+                rotation.config_id,
+                rotation.webhook_hash,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Promote staged webhook hashes for several alerts in one call.
+    ///
+    /// Each entry is processed exactly as [`AlertRegistry::confirm_webhook`], so
+    /// every `webhook_hash` must equal that alert's currently staged hash. Any
+    /// mismatch, missing proposal, or expired proposal rolls back the whole batch,
+    /// so no alert is promoted unless every reviewed hash still matches.
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `caller`, who must own every
+    /// alert in `rotations`.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::TooManyWebhookRotations`] if `rotations` holds more
+    /// than [`MAX_WEBHOOK_ROTATIONS_PER_CALL`] entries.
+    /// Otherwise returns the errors of [`AlertRegistry::confirm_webhook`] for the
+    /// first entry that fails, and the whole batch is rolled back.
+    ///
+    /// # Events
+    /// Emits `(Symbol("alert"), Symbol("wh_conf"))` once per promoted alert.
+    pub fn batch_confirm_webhook(
+        env: Env,
+        caller: Address,
+        rotations: Vec<WebhookRotationInput>,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        Self::assert_not_paused(&env)?;
+        if rotations.len() > MAX_WEBHOOK_ROTATIONS_PER_CALL {
+            return Err(ContractError::TooManyWebhookRotations);
+        }
+        for i in 0..rotations.len() {
+            let rotation = rotations.get(i).unwrap();
+            Self::promote_webhook(
+                env.clone(),
+                caller.clone(),
+                rotation.config_id,
+                rotation.webhook_hash,
+            )?;
+        }
         Ok(())
     }
 
@@ -4366,8 +4584,19 @@ impl AlertRegistry {
         Err(ContractError::NotAGuardian)
     }
 
+    /// The limit that applies to `owner`: its admin override if one is set,
+    /// otherwise the global per-owner limit. `0` means unlimited.
+    fn effective_owner_alert_limit(env: &Env, owner: &Address) -> u32 {
+        let key = DataKey::OwnerAlertLimit(owner.clone());
+        if let Some(limit) = env.storage().persistent().get::<DataKey, u32>(&key) {
+            env.storage().persistent().extend_ttl(&key, MAX_TTL, MAX_TTL);
+            return limit;
+        }
+        Self::get_per_owner_alert_limit(env.clone())
+    }
+
     fn assert_per_owner_limit(env: &Env, owner: &Address) -> Result<(), ContractError> {
-        let limit = Self::get_per_owner_alert_limit(env.clone());
+        let limit = Self::effective_owner_alert_limit(env, owner);
         if limit == 0 || Self::owner_live_count(env, owner) < limit {
             return Ok(());
         }
@@ -7872,7 +8101,7 @@ mod tests_legacy {
         );
         client.propose_webhook(&owner, &id, &hash64c(&env, 'p'));
         env.set_auths(&[]);
-        client.confirm_webhook(&owner, &id);
+        client.confirm_webhook(&owner, &id, &hash64c(&env, 'p'));
     }
 
     #[test]

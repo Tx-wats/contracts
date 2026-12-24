@@ -330,7 +330,7 @@ fn test_regression_update_webhook_clears_stale_pending_hash() {
 
     assert_eq!(
         client
-            .try_confirm_webhook(&owner, &id)
+            .try_confirm_webhook(&owner, &id, &hash64(&env))
             .unwrap_err()
             .unwrap(),
         ContractError::NoPendingWebhook
@@ -553,7 +553,7 @@ fn test_regression_every_mutator_refreshes_all_alert_ttls() {
     );
 
     age(&env);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'b'));
     assert_eq!(
         alert_entry_ttls(&env, &client, id, &owner, &target),
         full,
@@ -906,7 +906,7 @@ fn test_regression_alert_active_survives_repeated_edits() {
     check("propose_webhook");
 
     advance_almost_default_ttl(&env);
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash64c(&env, 'c'));
     check("confirm_webhook");
 
     advance_almost_default_ttl(&env);
@@ -1587,7 +1587,7 @@ fn test_regression_every_mutator_rejects_while_paused() {
         (
             "confirm_webhook",
             client
-                .try_confirm_webhook(&owner, &id)
+                .try_confirm_webhook(&owner, &id, &hash64c(&env, 'b'))
                 .unwrap_err()
                 .unwrap(),
         ),
@@ -2615,7 +2615,7 @@ fn test_regression_accept_alert_transfer_clears_pending_webhook() {
     // Confirming as the new owner must fail with NoPendingWebhook.
     assert_eq!(
         client
-            .try_confirm_webhook(&new_owner, &id)
+            .try_confirm_webhook(&new_owner, &id, &orig_hash)
             .unwrap_err()
             .unwrap(),
         ContractError::NoPendingWebhook

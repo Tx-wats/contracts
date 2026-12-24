@@ -539,6 +539,24 @@ contract code.
 
 ---
 
+### `admin.ownerlim`
+
+Emitted when the admin sets or clears a per-owner limit override for one owner
+(`set_owner_alert_limit` / `clear_owner_alert_limit`).
+
+| Field | Value |
+|---|---|
+| Topic 0 | `Symbol("admin")` |
+| Topic 1 | `Symbol("ownerlim")` |
+| Data | `(admin: Address, owner: Address, limit: Option<u32>)` |
+
+`limit` is `Some(new_limit)` when an override is set and `None` when it is
+cleared, so the owner reverts to the global per-owner limit.
+
+**Status:** ✅ implemented (`set_owner_alert_limit`, `clear_owner_alert_limit`)
+
+---
+
 ### `admin.watchreg` (versioned)
 
 Emitted when watcher-gating is enabled or disabled. A `None` registry means

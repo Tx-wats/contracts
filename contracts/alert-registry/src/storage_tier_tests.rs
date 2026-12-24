@@ -173,7 +173,7 @@ fn roundtrip_expiry_snooze_and_webhook_proposal() {
     assert_eq!(status.snoozed_until_ledger, Some(snooze_until));
     assert!(status.webhook_proposal_ledger.is_some());
 
-    client.confirm_webhook(&owner, &id);
+    client.confirm_webhook(&owner, &id, &hash(&env, 2));
     assert_eq!(client.get_alert(&owner, &id).unwrap().webhook_hash, hash(&env, 2));
 }
 

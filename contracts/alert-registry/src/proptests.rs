@@ -407,7 +407,10 @@ fn run_state_machine(actions: Vec<AlertAction>) {
                     let caller = &owners[caller_idx % owners.len()];
                     let alert = model_alerts.get_mut(&id).unwrap();
 
-                    let res = client.try_confirm_webhook(caller, &id);
+                    // The signer confirms the staged hash it reviewed. With nothing
+                    // staged any hash is fine: NoPendingWebhook is checked first.
+                    let expected = make_hash64(&env, alert.pending_webhook_hash_char.unwrap_or('z'));
+                    let res = client.try_confirm_webhook(caller, &id, &expected);
                     if alert.removed {
                         assert_eq!(res.unwrap_err().unwrap(), ContractError::AlertNotFound);
                     } else if caller_idx % owners.len() != alert.owner_idx {
@@ -612,7 +615,10 @@ fn run_state_machine(actions: Vec<AlertAction>) {
                     ContractError::AlertNotFound
                 );
                 assert_eq!(
-                    client.try_confirm_webhook(owner, &id).unwrap_err().unwrap(),
+                    client
+                        .try_confirm_webhook(owner, &id, &make_hash64(&env, 'z'))
+                        .unwrap_err()
+                        .unwrap(),
                     ContractError::AlertNotFound
                 );
                 assert_eq!(
@@ -971,7 +977,10 @@ proptest! {
         assert_eq!(cfg.webhook_hash, make_hash64(&env, initial_char));
         assert!(cfg.pending_webhook_hash.is_none());
         assert_eq!(
-            client.try_confirm_webhook(&owner, &id).unwrap_err().unwrap(),
+            client
+                .try_confirm_webhook(&owner, &id, &make_hash64(&env, 'z'))
+                .unwrap_err()
+                .unwrap(),
             ContractError::NoPendingWebhook
         );
 
@@ -988,14 +997,17 @@ proptest! {
         assert_eq!(cfg2.pending_webhook_hash, Some(make_hash64(&env, propose2_char)));
 
         // Confirm: promotes propose2 to live, clears pending
-        client.confirm_webhook(&owner, &id);
+        client.confirm_webhook(&owner, &id, &make_hash64(&env, propose2_char));
         let cfg3 = client.get_alert(&owner, &id).unwrap();
         assert_eq!(cfg3.webhook_hash, make_hash64(&env, propose2_char));
         assert!(cfg3.pending_webhook_hash.is_none());
 
         // Subsequent confirm immediately fails with NoPendingWebhook
         assert_eq!(
-            client.try_confirm_webhook(&owner, &id).unwrap_err().unwrap(),
+            client
+                .try_confirm_webhook(&owner, &id, &make_hash64(&env, propose2_char))
+                .unwrap_err()
+                .unwrap(),
             ContractError::NoPendingWebhook
         );
     }

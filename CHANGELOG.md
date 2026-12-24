@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The main smoke check runs with `--locked`**, matching the dependency graph
   that PR CI resolves. (issue #795)
 
+### Changed — alert-registry
+
+- **`confirm_webhook` requires `expected_hash` (#746).** The caller passes the staged
+  hash it reviewed. If a re-proposal replaced it first, the call fails with the new
+  `WebhookHashMismatch` (38) and nothing is promoted. This is a breaking change to the
+  `confirm_webhook` signature.
+
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
@@ -55,6 +62,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **(#762)** `WatcherRegistry`'s `("admin", "execute")` event now also carries the original proposer's address and the executed `AdminAction`, so auditors no longer need to separately correlate it with the earlier `("admin", "queue")` proposal event to know who queued it.
 - **(#763)** `WatcherRegistry` gained an opt-in two-person execution rule: `AdminAction::SetRequireDifferentExecutor(bool)`, toggled only through the timelock, makes `execute_admin_action` reject a caller who is the same admin that proposed the queued action (`ContractError::SameProposerExecutor`). Enabling it while fewer than two admins exist is rejected with `ContractError::RequiresSecondAdmin`; disabling it is always allowed, including by the same admin who proposed the disable, so a sole remaining admin can never be permanently locked out. New getter: `get_require_different_executor`.
 
+- **Bulk webhook rotation (#743).** `batch_propose_webhook(caller, rotations)` stages up to
+  `MAX_WEBHOOK_ROTATIONS_PER_CALL` (50) webhook hashes in one call, and
+  `batch_confirm_webhook(caller, rotations)` promotes them. Each entry is `WebhookRotationInput
+  { config_id, webhook_hash }`, and each entry is checked exactly as `propose_webhook` /
+  `confirm_webhook` check it, including the `expected_hash` match on confirmation. The batch is
+  atomic: one failing entry rolls back the whole call. Oversized batches fail with the new
+  `TooManyWebhookRotations` (39).
+- **Per-owner alert limit overrides (#749).** `set_owner_alert_limit(admin, owner, limit)`
+  overrides the global per-owner limit for one owner, so a large integrator can be
+  raised without raising the limit for everyone. `0` makes that owner unlimited.
+  `clear_owner_alert_limit(admin, owner)` removes the override, and
+  `get_owner_alert_limit_override(owner)` reads it. Registration and incoming alert
+  transfers both honour the override. Both setters emit `admin.ownerlim`.
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach
   up to `MAX_TAGS_PER_ALERT` (8) tags to an alert, each 1 to `MAX_TAG_LEN` (32)
   bytes. `get_alert_tags(config_id)` returns them, or an empty vec if none were set.
