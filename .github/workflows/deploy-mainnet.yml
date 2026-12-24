@@ -51,6 +51,20 @@ jobs:
           fi
           echo "Deploying ref: $RELEASE_TAG"
 
+      # Issue #814 — contract Version metadata is derived from Cargo.toml, so the tag must match it.
+      - name: Require tag to match contract crate versions
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          expected="${RELEASE_TAG#v}"
+          for manifest in contracts/alert-registry/Cargo.toml contracts/watcher-registry/Cargo.toml; do
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$manifest" | head -n 1)
+            if [[ "$version" != "$expected" ]]; then
+              echo "ERROR: $manifest is version $version but release tag is $RELEASE_TAG" >&2
+              exit 1
+            fi
+          done
+
       - name: Resolve pinned toolchain
         id: rust
         run: |

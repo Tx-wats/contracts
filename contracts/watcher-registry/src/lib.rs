@@ -16,7 +16,7 @@ use soroban_sdk::{
 };
 
 contractmeta!(key = "Name", val = "WatcherRegistry");
-contractmeta!(key = "Version", val = "0.2.0");
+contractmeta!(key = "Version", val = env!("CARGO_PKG_VERSION"));
 
 /// Current storage schema version, written by `__constructor`/`initialize`
 /// and advanced by [`WatcherRegistry::migrate`]. See `docs/upgrade-guide.md`.
