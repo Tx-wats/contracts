@@ -160,7 +160,7 @@ flowchart TD
     A["Detection: Compromised Admin Key"] --> B{"Which Contract?"}
     B -->|"WatcherRegistry"| C{"Multi-Admin Active?"}
     C -->|"Yes (Recommended)"| D["Uncompromised Co-Admin calls remove_admin(compromised_key)"]
-    C -->|"No (Sole Admin)"| E["Immediately call transfer_admin(compromised_key, secure_key)"]
+    C -->|"No (Sole Admin)"| E["No timelock: call transfer_admin(compromised_key, secure_key). Timelock set: propose_admin_action(TransferAdmin) and wait for ready_at (Action 2.2b)"]
     B -->|"AlertRegistry"| F["Immediately call transfer_admin(compromised_key, secure_key)"]
     D --> G["Verify Admin State"]
     E --> G
@@ -186,6 +186,11 @@ stellar contract invoke \
   --caller <UNCOMPROMISED_ADMIN_ADDRESS> \
   --target_admin <COMPROMISED_ADMIN_ADDRESS>
 ```
+
+`remove_admin` is **not** timelock-gated, so it is the immediate containment option even when a timelock delay is configured (`get_timelock_delay` > `0`). Two constraints:
+* It is refused while the registry is paused (`remove_admin` is a paused-blocked mutation). If you plan to pause, run `remove_admin` first.
+* It refuses to remove the last admin (`LastAdmin`). If the compromised key is the sole admin, use Action 2.2 or 2.2b instead.
+* If the removed admin had queued an action with `propose_admin_action`, that `PendingAction` is cleared automatically. A pending admin transfer proposed by that admin is also cleared.
 
 ### Action 2.1b: AlertRegistry Pause Policy for Pending Admin Transfers
 Pausing the AlertRegistry (`pause`) blocks `propose_admin_transfer` **and** `accept_admin_transfer`, so an attacker-controlled pending admin cannot complete a takeover while the contract is paused. `cancel_admin_transfer` is deliberately allowed while paused, so the current admin can revoke a pending proposal during the incident. `transfer_admin` also clears any pending proposal, so a stale proposal can never be accepted after the admin changes.
@@ -252,7 +257,49 @@ stellar contract invoke \
   --new_admin <NEW_SECURE_ADMIN_ADDRESS>
 ```
 
-> **Note:** Both `transfer_admin` and `accept_admin_transfer` (the two-step proposal flow) now **clear any configured guardian** on successful admin handover. This prevents a compromised admin's chosen guardian from retaining pause authority after the admin key is rotated. An `("admin", "guardian")` event with `None` payload is emitted when the guardian is cleared. The new admin must explicitly reconfigure a guardian via `set_guardian` if one is still desired.
+> **Timelock:** If `get_timelock_delay` returns a value above `0`, the `WatcherRegistry` `transfer_admin` call above fails with `TimelockRequired`. Use the queued procedure in [Action 2.2b](#action-22b-watcherregistry-rotation-with-a-timelock-delay) instead.
+
+### Action 2.2b: WatcherRegistry Rotation with a Timelock Delay
+When a timelock delay is configured, `transfer_admin` (and `add_admin`, `upgrade`, and `clear_all_watchers`) return `TimelockRequired`. The admin handover must be queued and executed after the delay:
+
+1. **Check the delay and the queue:**
+   ```bash
+   stellar contract invoke --id <WATCHER_REGISTRY_CONTRACT_ID> --network <NETWORK> -- get_timelock_delay
+   stellar contract invoke --id <WATCHER_REGISTRY_CONTRACT_ID> --network <NETWORK> -- get_pending_action
+   ```
+   Any existing `PendingAction` that the compromised key queued is executable once `ready_at` is reached, and pausing does **not** stop `execute_admin_action`. Clear it with `cancel_admin_action` (not blocked by pause) before queuing the rotation, because only one action can be pending at a time.
+
+2. **Queue the rotation** (run as the admin key that is still valid):
+   ```bash
+   stellar contract invoke \
+     --id <WATCHER_REGISTRY_CONTRACT_ID> \
+     --source-account <ADMIN_SECRET> \
+     --network <NETWORK> \
+     -- \
+     propose_admin_action \
+     --caller <ADMIN_ADDRESS> \
+     --action '{"TransferAdmin":"<NEW_SECURE_ADMIN_ADDRESS>"}'
+   ```
+   The result is `ready_at`, the ledger sequence at which execution is allowed. It is also emitted in the `("admin", "propose")` and `("admin", "queue")` events.
+
+3. **Wait for the delay.** `ready_at` = the ledger sequence at proposal + the delay in ledgers. Stellar ledgers close at a nominal 5 seconds, so a delay of 17,280 ledgers is about 24 hours and 120,960 ledgers is about 7 days (the contract maximum, `MAX_TIMELOCK_DELAY`, is 518,400 ledgers, about 30 days). Confirm the real pace by comparing `ready_at` against the latest ledger sequence from your RPC endpoint (`getLatestLedger`). Do not assume the nominal figure during an incident.
+
+4. **Execute once `ready_at` has passed:**
+   ```bash
+   stellar contract invoke \
+     --id <WATCHER_REGISTRY_CONTRACT_ID> \
+     --source-account <ADMIN_SECRET> \
+     --network <NETWORK> \
+     -- \
+     execute_admin_action \
+     --caller <ADMIN_ADDRESS>
+   ```
+   Executing before `ready_at` returns `TimelockNotExpired`. Once `TransferAdmin` runs, the admin set is replaced by `[new_admin]` and any pending admin transfer is cleared. The guardian is **not** cleared by `WatcherRegistry`: run `get_guardian` and, if it returns a key you do not trust, `clear_guardian` (or `set_guardian`) as the new admin.
+
+* **Sole-admin limitation:** The timelock does not protect a sole admin. The compromised key can cancel your queued rotation and queue its own action, and the delay only gives you time to notice, not a second signer to stop it. The durable fix is a multi-admin set configured **before** the delay is enabled, since `add_admin` is also timelocked once the delay is set.
+* **Pause does not stop the queue:** `propose_admin_action`, `execute_admin_action`, and `cancel_admin_action` are not pause-gated. Pausing with the guardian (Action 2.3) limits other mutations, but a queued action still executes when `ready_at` passes unless someone cancels it.
+
+> **Note:** On `WatcherRegistry`, `transfer_admin` and the queued `TransferAdmin` action do **not** clear the guardian (verified against `contracts/watcher-registry/src/lib.rs`). A guardian chosen by the compromised admin can keep pause authority after rotation, so check `get_guardian` and rotate it explicitly.
 
 ### Action 2.3: Trip the Circuit-Breaker (Guardian)
 While admin rotation is in progress, the pause-only guardian (on-call operator or monitoring bot) can halt `AlertRegistry` or `WatcherRegistry` operations without holding the admin key:
@@ -337,7 +384,7 @@ stellar contract invoke \
 ```
 
 * Ensure the compromised address is **not** present in either query result.
-* `transfer_admin` and `accept_admin_transfer` **automatically clear the guardian**; `get_guardian` will return `None` after a successful admin handover. The new admin must explicitly call `set_guardian` to configure a new guardian if one is still desired.
+* On `WatcherRegistry`, a successful admin handover (`transfer_admin` or an executed `TransferAdmin`) does **not** clear the guardian. If `get_guardian` still returns the compromised address, rotate it via `set_guardian` (or `clear_guardian`) as the new admin.
 * If the compromised key was the guardian (and admin was not rotated), rotate it via `set_guardian` (admin only) and confirm with `get_guardian`.
 * Only the admin can `unpause` the contract; resume operations after rotation is verified.
 * Ensure the compromised address is **not** present in any query result.
