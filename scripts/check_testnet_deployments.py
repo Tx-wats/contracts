@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that testnet deployment contract instances are present in live RPC state."""
+"""Check that testnet deployment contract instances and their WASM code are live in RPC state."""
 
 import argparse
 import base64
@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 DEFAULT_DEPLOYMENTS = Path(__file__).resolve().parent.parent / "DEPLOYMENTS.md"
 CONTRACT_ID_RE = re.compile(r"^C[A-Z2-7]{55}$")
+# Warn (without failing) when an entry has less than ~7 days of TTL left at 5 s/ledger.
+LOW_TTL_WARNING_LEDGERS = 120_960
 
 
 class LivenessError(Exception):
@@ -51,6 +53,45 @@ def contract_instance_ledger_key(contract_id: str) -> str:
         + struct.pack(">I", 20)
         + struct.pack(">I", 1)
     )
+    return base64.b64encode(xdr).decode("ascii")
+
+
+def contract_wasm_hash(entry_xdr: str) -> bytes:
+    if not isinstance(entry_xdr, str):
+        raise LivenessError("Contract instance entry has no XDR payload")
+    try:
+        data = base64.b64decode(entry_xdr, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise LivenessError("Invalid contract instance entry XDR") from error
+
+    cursor = 0
+
+    def read(size: int) -> bytes:
+        nonlocal cursor
+        if cursor + size > len(data):
+            raise LivenessError("Truncated contract instance entry XDR")
+        chunk = data[cursor : cursor + size]
+        cursor += size
+        return chunk
+
+    def read_uint32() -> int:
+        return int.from_bytes(read(4), "big")
+
+    # LedgerEntryData(CONTRACT_DATA) -> ContractDataEntry for the persistent instance key
+    # -> SCV_CONTRACT_INSTANCE -> ContractExecutable(WASM) -> Hash. Integers are big-endian.
+    if (read_uint32(), read_uint32(), read_uint32()) != (6, 0, 1):
+        raise LivenessError("Unexpected contract instance entry layout")
+    read(32)  # contract address hash
+    if (read_uint32(), read_uint32(), read_uint32(), read_uint32()) != (20, 1, 19, 0):
+        raise LivenessError("Unexpected contract instance entry layout")
+    return read(32)
+
+
+def contract_code_ledger_key(wasm_hash: bytes) -> str:
+    if len(wasm_hash) != 32:
+        raise LivenessError("Contract WASM hash must be 32 bytes")
+    # LedgerKey.contractCode(LedgerKeyContractCode { hash }), XDR big-endian.
+    xdr = struct.pack(">I", 7) + wasm_hash
     return base64.b64encode(xdr).decode("ascii")
 
 
@@ -115,15 +156,65 @@ def rpc_call(rpc_url: str, method: str, params: dict | None = None) -> dict:
     return result
 
 
-def inactive_reason(entry: dict | None, current_ledger: int) -> str | None:
+def inactive_reason(
+    entry: dict | None, current_ledger: int, label: str = "instance"
+) -> str | None:
     if entry is None:
-        return "instance entry is missing or archived"
+        return f"{label} entry is missing or archived"
     live_until = entry.get("liveUntilLedgerSeq")
     if live_until == 0:
-        return "instance entry is no longer live"
+        return f"{label} entry is no longer live"
     if isinstance(live_until, int) and live_until < current_ledger:
-        return f"instance entry expired at ledger {live_until}"
+        return f"{label} entry expired at ledger {live_until}"
     return None
+
+
+def low_ttl_reason(entry: dict, current_ledger: int) -> str | None:
+    live_until = entry.get("liveUntilLedgerSeq")
+    if not isinstance(live_until, int):
+        return None
+    remaining = live_until - current_ledger
+    if remaining > LOW_TTL_WARNING_LEDGERS:
+        return None
+    return (
+        f"remaining TTL is {remaining} ledgers (~{remaining * 5 / 86400:.1f} days), "
+        f"at or below the {LOW_TTL_WARNING_LEDGERS}-ledger warning threshold"
+    )
+
+
+def get_ledger_entries(rpc_url: str, keys: list[str]) -> tuple[dict, int]:
+    result = rpc_call(rpc_url, "getLedgerEntries", {"keys": keys})
+    entries = result.get("entries")
+    current_ledger = result.get("latestLedger")
+    if not isinstance(entries, list) or not isinstance(current_ledger, int):
+        raise LivenessError("getLedgerEntries returned an invalid result")
+    entries_by_key = {
+        entry.get("key"): entry for entry in entries if isinstance(entry, dict)
+    }
+    return entries_by_key, current_ledger
+
+
+def report_entry(
+    label: str,
+    name: str,
+    contract_id: str,
+    entry: dict | None,
+    current_ledger: int,
+    failures: list,
+    warnings: list,
+) -> bool:
+    reason = inactive_reason(entry, current_ledger, label)
+    if reason is not None:
+        print(f"    [STALE] {name} {label} ({contract_id}): {reason}")
+        failures.append((name, contract_id, reason))
+        return False
+    low_ttl = low_ttl_reason(entry, current_ledger)
+    if low_ttl is not None:
+        print(f"    [WARN] {name} {label} ({contract_id}): {low_ttl}")
+        warnings.append((name, contract_id, low_ttl))
+    else:
+        print(f"    [LIVE] {name} {label} ({contract_id})")
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -163,36 +254,53 @@ def main(argv: list[str] | None = None) -> int:
             contract_instance_ledger_key(contract_id)
             for _, contract_id in contracts
         ]
-        result = rpc_call(rpc_url, "getLedgerEntries", {"keys": keys})
-        entries = result.get("entries")
-        current_ledger = result.get("latestLedger")
-        if not isinstance(entries, list) or not isinstance(current_ledger, int):
-            raise LivenessError("getLedgerEntries returned an invalid result")
-        entries_by_key = {
-            entry.get("key"): entry for entry in entries if isinstance(entry, dict)
-        }
-
         print(f"--> Verifying {len(contracts)} contract instance(s)...")
+        instance_entries, current_ledger = get_ledger_entries(rpc_url, keys)
+
         failures = []
+        warnings = []
+        code_targets = []
         for (name, contract_id), key in zip(contracts, keys):
-            entry = entries_by_key.get(key)
-            reason = inactive_reason(entry, current_ledger)
-            if reason is None:
-                print(f"    [LIVE] {name} ({contract_id})")
+            entry = instance_entries.get(key)
+            if not report_entry(
+                "instance", name, contract_id, entry, current_ledger, failures, warnings
+            ):
                 continue
-            print(f"    [STALE] {name} ({contract_id}): {reason}")
-            failures.append((name, contract_id, reason))
+            # An archived WASM entry makes the contract unusable even if its instance is live.
+            wasm_hash = contract_wasm_hash(entry.get("xdr"))
+            code_targets.append((name, contract_id, contract_code_ledger_key(wasm_hash)))
+
+        if code_targets:
+            print(f"--> Verifying {len(code_targets)} contract code entry(ies)...")
+            code_entries, _ = get_ledger_entries(
+                rpc_url, [code_key for _, _, code_key in code_targets]
+            )
+            for name, contract_id, code_key in code_targets:
+                report_entry(
+                    "code",
+                    name,
+                    contract_id,
+                    code_entries.get(code_key),
+                    current_ledger,
+                    failures,
+                    warnings,
+                )
 
         if failures:
             print()
-            print("LIVENESS CHECK FAILED: stale or missing contract instance(s):")
+            print("LIVENESS CHECK FAILED: stale or missing contract instance or code entry(ies):")
             for name, contract_id, reason in failures:
                 print(f"  - {name}: {contract_id} ({reason})")
             print("Redeploy the contracts and update DEPLOYMENTS.md.")
             return 1
 
         print()
-        print("ALL TESTNET CONTRACT INSTANCES ARE LIVE")
+        if warnings:
+            print(f"LOW TTL WARNING: {len(warnings)} entry(ies) need a keeper bump soon:")
+            for name, contract_id, reason in warnings:
+                print(f"  - {name}: {contract_id} ({reason})")
+            print()
+        print("ALL TESTNET CONTRACT INSTANCES AND CODE ARE LIVE")
         return 0
     except (
         LivenessError,

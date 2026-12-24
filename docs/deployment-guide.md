@@ -35,8 +35,9 @@ To prevent developers and integration pipelines from encountering silent failure
 A GitHub Actions workflow ([`.github/workflows/check-testnet-deployments.yml`](../.github/workflows/check-testnet-deployments.yml)) runs daily at `00:00 UTC` (and on manual `workflow_dispatch`):
 1. Queries the Soroban RPC `getHealth` endpoint.
 2. Extracts active testnet contract addresses from `DEPLOYMENTS.md`.
-3. Queries `getLedgerEntries` for each contract's persistent instance entry and verifies it remains live and unarchived.
-4. Fails loudly if an RPC request fails or any instance entry is missing or archived. A failed check opens one deduplicated GitHub issue; a later successful check closes it.
+3. Queries `getLedgerEntries` for each contract's persistent instance entry, then for its WASM code entry (hash read from the instance), and verifies both remain live and unarchived.
+4. Warns when either entry has less than ~7 days (120 960 ledgers) of TTL left, without failing the check.
+5. Fails loudly if an RPC request fails or any instance or code entry is missing or archived. A failed check opens one deduplicated GitHub issue; a later successful check closes it.
 
 ### B. Local CLI Check
 You can run the liveness check locally at any time:
