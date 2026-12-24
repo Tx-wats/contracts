@@ -1,0 +1,117 @@
+name: Testnet Keeper
+
+# Keeps the testnet registries alive by bumping instance and alert TTLs every
+# 12 hours (see docs/keeper-guide.md). Runs with a fee-only identity: the
+# keeper entrypoints need no auth, so this key must not be an admin or deployer.
+on:
+  schedule:
+    # Every 12 hours, at 00:00 and 12:00 UTC
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+# Least privilege: read the repo, and open or close the failure issue.
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  # Two runs on one identity collide on sequence numbers, so never overlap.
+  group: testnet-keeper
+  cancel-in-progress: false
+
+jobs:
+  keeper:
+    name: Bump Testnet TTLs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Pinned to the same Stellar CLI version as deploy-testnet.yml (Issue #285).
+      - name: Install Stellar CLI
+        env:
+          STELLAR_CLI_VERSION: "28.0.0"
+        run: |
+          curl -sSfL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin stellar
+          stellar --version
+
+      - name: Provision keeper identity
+        env:
+          KEEPER_SECRET: ${{ secrets.TESTNET_KEEPER_SECRET }}
+        run: |
+          if [ -z "$KEEPER_SECRET" ]; then
+            echo "Error: TESTNET_KEEPER_SECRET must be set (fee-only testnet key)" >&2
+            exit 1
+          fi
+          stellar keys add keeper --secret-key <<< "$KEEPER_SECRET"
+          echo "Keeper address: $(stellar keys address keeper)"
+
+      # Read the testnet contract IDs from DEPLOYMENTS.md so the file stays the
+      # single source of truth. Only the testnet section is searched.
+      - name: Resolve testnet registry IDs
+        id: ids
+        run: |
+          section=$(sed -n '/^## Stellar Testnet/,/^## Stellar Mainnet/p' DEPLOYMENTS.md)
+          alert_id=$(grep '^| Alert Registry ' <<< "$section" | grep -o 'C[A-Z0-9]\{55\}' | head -n 1)
+          watcher_id=$(grep '^| Watcher Registry ' <<< "$section" | grep -o 'C[A-Z0-9]\{55\}' | head -n 1)
+          if [[ -z "$alert_id" || -z "$watcher_id" ]]; then
+            echo "Error: could not find testnet registry IDs in DEPLOYMENTS.md" >&2
+            exit 1
+          fi
+          echo "alert_registry_id=$alert_id" >> "$GITHUB_OUTPUT"
+          echo "watcher_registry_id=$watcher_id" >> "$GITHUB_OUTPUT"
+
+      - name: Bump instance TTLs
+        env:
+          NETWORK: testnet
+          STELLAR_IDENTITY: keeper
+          ALERT_REGISTRY_ID: ${{ steps.ids.outputs.alert_registry_id }}
+          WATCHER_REGISTRY_ID: ${{ steps.ids.outputs.watcher_registry_id }}
+        run: bash scripts/keeper.sh instance
+
+      # Alert IDs are not secret, so they live in a repository variable: one
+      # ID per line. Without it, alert bumps are skipped with a warning.
+      - name: Bump alert TTLs
+        env:
+          NETWORK: testnet
+          STELLAR_IDENTITY: keeper
+          ALERT_REGISTRY_ID: ${{ steps.ids.outputs.alert_registry_id }}
+          KEEPER_ALERT_IDS: ${{ vars.TESTNET_KEEPER_ALERT_IDS }}
+        run: |
+          if [[ -z "$KEEPER_ALERT_IDS" ]]; then
+            echo "::warning::TESTNET_KEEPER_ALERT_IDS is not set; skipping alert bumps"
+            exit 0
+          fi
+          printf '%s\n' "$KEEPER_ALERT_IDS" > "$RUNNER_TEMP/alert-ids.txt"
+          bash scripts/keeper.sh alerts --ids-file "$RUNNER_TEMP/alert-ids.txt" --ttl 535680
+
+      # Alert on failure: open one issue per outage (same pattern as the
+      # testnet liveness check) and close it once a run succeeds again.
+      - name: Report keeper result
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEPER_JOB_STATUS: ${{ job.status }}
+        run: |
+          title="Testnet keeper run failed"
+          issue_number=$(gh issue list \
+            --state open \
+            --search "in:title \"$title\"" \
+            --limit 100 \
+            --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+
+          if [[ "$KEEPER_JOB_STATUS" == "failure" ]]; then
+            if [[ -z "$issue_number" ]]; then
+              gh issue create \
+                --title "$title" \
+                --body "The scheduled testnet keeper failed. A stale instance or alert TTL can archive testnet state. Review the [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) logs and see the [keeper guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/docs/keeper-guide.md#monitoring)."
+            else
+              echo "Existing keeper issue: #$issue_number"
+            fi
+          elif [[ -n "$issue_number" ]]; then
+            gh issue close "$issue_number" \
+              --comment "The testnet keeper succeeded in [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          fi
