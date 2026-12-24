@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed — dead `watcher-gating` Cargo feature (alert-registry)
+
+- `alert-registry`'s `watcher-gating` feature (and the optional `watcher-registry`
+  main dependency it enabled) never actually gated anything: no non-test code was
+  `#[cfg(feature = "watcher-gating")]`-guarded. The real watcher-gating behavior
+  (`set_watcher_registry` / `assert_watcher_if_configured`) is always compiled in
+  and talks to `WatcherRegistry` purely through a local `#[contractclient]` trait
+  over its stored contract address, with no Rust-level dependency on the
+  `watcher-registry` crate at runtime. `watcher-registry` remains a dev-dependency
+  for integration tests, unaffected by this removal.
+
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.

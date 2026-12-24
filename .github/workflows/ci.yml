@@ -33,7 +33,7 @@ jobs:
           components: rustfmt
 
       - name: Cache cargo registry
-        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -79,7 +79,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Cache cargo registry
-        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -106,7 +106,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # Issue #449 — Lint feature-gated code (e.g. watcher-gating) too
+      # Issue #449 — Lint feature-gated code (e.g. testutils) too
       - name: Clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
@@ -168,7 +168,7 @@ jobs:
           node-version: '20'
 
       - name: Cache cargo registry
-        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -225,7 +225,7 @@ jobs:
         run: rustc --version
 
       - name: Cache cargo registry
-        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -320,6 +320,8 @@ jobs:
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: stable
 
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
@@ -342,6 +344,8 @@ jobs:
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: stable
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
@@ -359,6 +363,41 @@ jobs:
         uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
         with:
           version: 1.7.7
+
+  # Issue #786 — Catch an unresolvable SHA pin (e.g. a typo'd or deleted
+  # commit) before it breaks every workflow's "Set up job" step.
+  verify-pinned-actions:
+    name: Verify pinned action SHAs resolve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check every uses: owner/repo@sha resolves
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=0
+          # Matches `uses: owner/repo@<40-char sha>`, ignoring unpinned refs
+          # (branches/tags) and local/docker `uses:` values.
+          pattern='uses:[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})'
+          while IFS= read -r -d '' file; do
+            while IFS= read -r line; do
+              if [[ "$line" =~ $pattern ]]; then
+                repo="${BASH_REMATCH[1]}"
+                sha="${BASH_REMATCH[2]}"
+                if gh api "repos/${repo}/commits/${sha}" --silent 2>/dev/null; then
+                  echo "OK   ${repo}@${sha}"
+                else
+                  echo "FAIL ${repo}@${sha} (in ${file}) does not resolve"
+                  status=1
+                fi
+              fi
+            done < "$file"
+          done < <(find .github/workflows -name '*.yml' -print0)
+          exit "$status"
 
   # Issue #102 — PR-time dependency diffing and review
   dependency-review:
@@ -399,7 +438,7 @@ jobs:
           toolchain: ${{ env.FUZZ_NIGHTLY }}
 
       - name: Cache cargo registry
-        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772115f6ec1 # v4.2.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry

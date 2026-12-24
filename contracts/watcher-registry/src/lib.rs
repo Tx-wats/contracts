@@ -1969,6 +1969,9 @@ mod proptests;
 mod error_codes;
 
 #[cfg(test)]
+mod cost_baselines;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use soroban_sdk::{testutils::Address as _, testutils::Events as _, Env, FromVal, Symbol, Val};
@@ -4762,6 +4765,125 @@ mod tests {
         assert_eq!(
             client.try_get_admins().unwrap_err().unwrap(),
             ContractError::NotInitialized
+        );
+    }
+
+    // ── Instruction/memory cost baselines for core entrypoints (#785) ─────
+
+    /// Compares a freshly measured `(cpu, mem)` pair against `baseline`'s
+    /// recorded value, allowing up to `cost_baselines::TOLERANCE_BPS` of
+    /// drift above it. `baseline == None` means no real measurement has
+    /// ever been recorded for this entrypoint, so there is nothing to
+    /// compare against yet; the function returns without asserting
+    /// anything in that case rather than failing or comparing against a
+    /// fabricated number.
+    fn assert_within_baseline(
+        name: &str,
+        cpu: u64,
+        mem: u64,
+        baseline: &Option<crate::cost_baselines::Baseline>,
+    ) {
+        let Some(b) = baseline else {
+            return;
+        };
+        let tol = crate::cost_baselines::TOLERANCE_BPS;
+        let cpu_max = b.cpu + (b.cpu * tol) / 10_000;
+        let mem_max = b.mem + (b.mem * tol) / 10_000;
+        assert!(
+            cpu <= cpu_max,
+            "{name}: measured CPU cost {cpu} exceeds baseline {} + {tol}bps tolerance ({cpu_max})",
+            b.cpu
+        );
+        assert!(
+            mem <= mem_max,
+            "{name}: measured memory cost {mem} exceeds baseline {} + {tol}bps tolerance ({mem_max})",
+            b.mem
+        );
+    }
+
+    #[test]
+    fn cost_baseline_register_watcher() {
+        let (env, admin, client) = setup();
+        let watcher = Address::generate(&env);
+
+        let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+        let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+        client.register_watcher(&admin, &watcher);
+        let cpu = env
+            .cost_estimate()
+            .budget()
+            .cpu_instruction_cost()
+            .saturating_sub(cpu_before);
+        let mem = env
+            .cost_estimate()
+            .budget()
+            .memory_bytes_cost()
+            .saturating_sub(mem_before);
+
+        assert_within_baseline(
+            "register_watcher",
+            cpu,
+            mem,
+            &crate::cost_baselines::REGISTER_WATCHER,
+        );
+    }
+
+    #[test]
+    fn cost_baseline_remove_watcher() {
+        let (env, admin, client) = setup();
+        let watcher = Address::generate(&env);
+        client.register_watcher(&admin, &watcher);
+
+        let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+        let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+        client.remove_watcher(&admin, &watcher);
+        let cpu = env
+            .cost_estimate()
+            .budget()
+            .cpu_instruction_cost()
+            .saturating_sub(cpu_before);
+        let mem = env
+            .cost_estimate()
+            .budget()
+            .memory_bytes_cost()
+            .saturating_sub(mem_before);
+
+        assert_within_baseline(
+            "remove_watcher",
+            cpu,
+            mem,
+            &crate::cost_baselines::REMOVE_WATCHER,
+        );
+    }
+
+    #[test]
+    fn cost_baseline_get_watchers_paginated() {
+        let (env, admin, client) = setup();
+        for _ in 0..MAX_WATCHERS {
+            let watcher = Address::generate(&env);
+            client.register_watcher(&admin, &watcher);
+        }
+
+        let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+        let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+        let page = client.get_watchers_paginated(&0u32, &MAX_WATCHERS);
+        let cpu = env
+            .cost_estimate()
+            .budget()
+            .cpu_instruction_cost()
+            .saturating_sub(cpu_before);
+        let mem = env
+            .cost_estimate()
+            .budget()
+            .memory_bytes_cost()
+            .saturating_sub(mem_before);
+
+        assert_eq!(page.len(), MAX_WATCHERS);
+        assert_within_baseline(
+            "get_watchers_paginated",
+            cpu,
+            mem,
+            &crate::cost_baselines::GET_WATCHERS_PAGINATED,
         );
     }
 }

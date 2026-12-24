@@ -17,11 +17,9 @@ workspace = true
 
 [features]
 testutils = ["soroban-sdk/testutils", "watcher-registry/testutils"]
-watcher-gating = ["watcher-registry"]
 
 [dependencies]
 soroban-sdk = { workspace = true }
-watcher-registry = { path = "../watcher-registry", optional = true }
 
 [dev-dependencies]
 proptest = "1.6"

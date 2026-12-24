@@ -7602,3 +7602,202 @@ fn test_remove_all_alerts_rejects_while_paused() {
     let result = client.try_remove_all_alerts(&owner);
     assert_eq!(result, Err(Ok(ContractError::Paused)));
 }
+
+// ── Instruction/memory cost baselines for core entrypoints (#785) ─────────
+
+use crate::cost_baselines::{Baseline, TOLERANCE_BPS};
+
+/// Compares a freshly measured `(cpu, mem)` pair against `baseline`'s
+/// recorded value, allowing up to [`TOLERANCE_BPS`] of drift above it.
+///
+/// `baseline == None` means no real measurement has ever been recorded for
+/// this entrypoint (see `cost_baselines.rs`), so there is nothing to compare
+/// against yet; the function returns without asserting anything in that
+/// case rather than failing or comparing against a fabricated number.
+fn assert_within_baseline(name: &str, cpu: u64, mem: u64, baseline: &Option<Baseline>) {
+    let Some(b) = baseline else {
+        return;
+    };
+    let cpu_max = b.cpu + (b.cpu * TOLERANCE_BPS) / 10_000;
+    let mem_max = b.mem + (b.mem * TOLERANCE_BPS) / 10_000;
+    assert!(
+        cpu <= cpu_max,
+        "{name}: measured CPU cost {cpu} exceeds baseline {} + {}bps tolerance ({cpu_max})",
+        b.cpu,
+        TOLERANCE_BPS
+    );
+    assert!(
+        mem <= mem_max,
+        "{name}: measured memory cost {mem} exceeds baseline {} + {}bps tolerance ({mem_max})",
+        b.mem,
+        TOLERANCE_BPS
+    );
+}
+
+#[test]
+fn cost_baseline_register_alert() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let hash = hash64(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+
+    let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+    client.register_alert(&owner, &target, &str(&env, "Alert label"), &hash, &rules);
+    let cpu = env
+        .cost_estimate()
+        .budget()
+        .cpu_instruction_cost()
+        .saturating_sub(cpu_before);
+    let mem = env
+        .cost_estimate()
+        .budget()
+        .memory_bytes_cost()
+        .saturating_sub(mem_before);
+
+    assert_within_baseline(
+        "register_alert",
+        cpu,
+        mem,
+        &crate::cost_baselines::REGISTER_ALERT,
+    );
+}
+
+#[test]
+fn cost_baseline_update_alert() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert label"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let new_rules = vec![&env, str(&env, "rule:approve")];
+    let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+    client.update_alert(&owner, &id, &new_rules, &true);
+    let cpu = env
+        .cost_estimate()
+        .budget()
+        .cpu_instruction_cost()
+        .saturating_sub(cpu_before);
+    let mem = env
+        .cost_estimate()
+        .budget()
+        .memory_bytes_cost()
+        .saturating_sub(mem_before);
+
+    assert_within_baseline("update_alert", cpu, mem, &crate::cost_baselines::UPDATE_ALERT);
+}
+
+#[test]
+fn cost_baseline_remove_alert() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert label"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+    client.remove_alert(&owner, &id);
+    let cpu = env
+        .cost_estimate()
+        .budget()
+        .cpu_instruction_cost()
+        .saturating_sub(cpu_before);
+    let mem = env
+        .cost_estimate()
+        .budget()
+        .memory_bytes_cost()
+        .saturating_sub(mem_before);
+
+    assert_within_baseline("remove_alert", cpu, mem, &crate::cost_baselines::REMOVE_ALERT);
+}
+
+#[test]
+fn cost_baseline_get_contract_alerts_paginated() {
+    let (env, _admin, client) = setup();
+    let target = Address::generate(&env);
+    let querier = Address::generate(&env);
+    for _ in 0..MAX_PAGE_SIZE {
+        let owner = Address::generate(&env);
+        client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert label"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+    }
+
+    let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+    let page = client.get_contract_alerts_paginated(&querier, &target, &0u32, &MAX_PAGE_SIZE);
+    let cpu = env
+        .cost_estimate()
+        .budget()
+        .cpu_instruction_cost()
+        .saturating_sub(cpu_before);
+    let mem = env
+        .cost_estimate()
+        .budget()
+        .memory_bytes_cost()
+        .saturating_sub(mem_before);
+
+    assert_eq!(page.len(), MAX_PAGE_SIZE);
+    assert_within_baseline(
+        "get_contract_alerts_paginated",
+        cpu,
+        mem,
+        &crate::cost_baselines::GET_CONTRACT_ALERTS_PAGINATED,
+    );
+}
+
+#[test]
+fn cost_baseline_get_alerts_by_owner_paginated() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    for _ in 0..MAX_PAGE_SIZE {
+        let target = Address::generate(&env);
+        client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert label"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+    }
+
+    let cpu_before = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_before = env.cost_estimate().budget().memory_bytes_cost();
+    let page = client.get_alerts_by_owner_paginated(&owner, &owner, &0u32, &MAX_PAGE_SIZE);
+    let cpu = env
+        .cost_estimate()
+        .budget()
+        .cpu_instruction_cost()
+        .saturating_sub(cpu_before);
+    let mem = env
+        .cost_estimate()
+        .budget()
+        .memory_bytes_cost()
+        .saturating_sub(mem_before);
+
+    assert_eq!(page.len(), MAX_PAGE_SIZE);
+    assert_within_baseline(
+        "get_alerts_by_owner_paginated",
+        cpu,
+        mem,
+        &crate::cost_baselines::GET_ALERTS_BY_OWNER_PAGINATED,
+    );
+}

@@ -23,6 +23,9 @@ contractmeta!(key = "Version", val = "0.2.0");
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod cost_baselines;
+
 pub mod rule_params;
 
 #[cfg(test)]

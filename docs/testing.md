@@ -105,6 +105,21 @@ Each contract contains a dedicated `regression_tests` module (`contracts/alert-r
 
 These tests run automatically on every `cargo test` execution and in CI to guarantee that resolved correctness bugs, missing function bodies, event emission oversights, or parameter boundary errors never resurface.
 
+## Instruction/Memory Cost Baselines (#785)
+
+Each contract has a `cost_baselines` module (`contracts/alert-registry/src/cost_baselines.rs` and `contracts/watcher-registry/src/cost_baselines.rs`) recording a committed CPU-instruction and memory-byte cost baseline for its core mutating entrypoints and `MAX_PAGE_SIZE`/`MAX_WATCHERS`-capped reads, paired with `cost_baseline_*` tests that measure the real cost via `env.cost_estimate().budget()` and compare it against the recorded baseline with a documented tolerance (`TOLERANCE_BPS`, currently 10% in both crates).
+
+A baseline entry starts as `None` until someone actually runs the `cost_baseline_*` tests and fills in the measured value — `None` means "not yet established," not "zero cost," so the comparison is skipped (never failed) until a real baseline exists:
+
+```bash
+cargo test -p alert-registry cost_baseline_ -- --nocapture
+cargo test -p watcher-registry cost_baseline_ -- --nocapture
+```
+
+Take the measured `cpu`/`mem` values from a passing run and replace the matching `None` in `cost_baselines.rs` with `Some(Baseline { cpu, mem })`. Re-run the tests afterward to confirm the newly-set baseline itself passes; from then on, a regression that pushes an entrypoint's cost more than 10% above its baseline fails the test.
+
+The entrypoints covered are a representative core subset, not the full contract ABI — `register_alert`/`update_alert`/`remove_alert` and the two paginated read functions for `alert-registry`, and `register_watcher`/`remove_watcher`/`get_watchers_paginated` for `watcher-registry` — chosen as the highest-traffic mutating calls and capped reads rather than every admin-only setter.
+
 ## Fuzz Testing
 
 The `alert-registry` contract includes `cargo-fuzz` targets for fuzz testing rule-descriptor parsing and validation (`contracts/alert-registry/fuzz`).
