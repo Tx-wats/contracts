@@ -122,6 +122,17 @@ CONTRACT_ID=C... npm run generate   # CONTRACT_ID is optional for local builds
 npm run build
 ```
 
+### Lockfile (issue #766)
+
+This package does not currently commit a `package-lock.json`. CI falls back
+to `npm install` (`npm ci || npm install`) until one exists, but that means
+builds aren't pinned to exact dependency versions. If you have npm available
+locally, run `npm install` in this directory and commit the resulting
+`package-lock.json` — do not hand-write or otherwise fabricate one, since an
+invented lockfile (wrong hashes/versions) is worse than none at all. Once
+committed, CI's `npm ci` path will take over and the fallback can be
+dropped.
+
 ## License
 
 MIT
