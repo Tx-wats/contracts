@@ -23,9 +23,13 @@ if [[ -n "$CONTRACT_ID" ]]; then
 fi
 "${args[@]}"
 
-GENERATED_CLIENT="$OUTPUT_DIR/src/watcher_registry.ts"
+# stellar CLI 28.0.0 writes the client to src/index.ts; the hand-maintained
+# entry point imports it as ./watcher_registry.js.
+GENERATED_CLIENT="$OUTPUT_DIR/src/index.ts"
 if [[ ! -f "$GENERATED_CLIENT" ]]; then
     echo "Error: Stellar CLI did not generate $GENERATED_CLIENT." >&2
+    echo "Generated files:" >&2
+    (cd "$OUTPUT_DIR" && find . -type f | sort | sed 's/^/  /') >&2
     exit 1
 fi
 
