@@ -931,8 +931,11 @@ fn run_tag_state_machine(actions: Vec<TagAction>) {
         }
         for tag_name in ["prod", "dev"] {
             let tag = make_str(&env, tag_name);
-            let on_chain_ids: std::collections::BTreeSet<u64> =
-                client.get_alert_ids_by_tag(&tag).iter().collect();
+            // The index is scoped per owner (#729); union both owners' entries.
+            let on_chain_ids: std::collections::BTreeSet<u64> = owners
+                .iter()
+                .flat_map(|owner| client.get_alert_ids_by_tag(owner, &tag).iter())
+                .collect();
             let expected_ids: std::collections::BTreeSet<u64> = model
                 .iter()
                 .filter(|(_, a)| a.tags.contains(tag_name))

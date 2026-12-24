@@ -4,6 +4,25 @@ Contract that stores alert configurations on-chain, keyed by contract address.
 
 Watcher scope enforcement is decided in [ADR 0003](adr/0003-watcher-scopes.md); the meaning of "active" is decided in [ADR 0002](adr/0002-alert-activity-model.md). For the TTL, snooze, expiry, suspension and transfer rules in one place, with renewal advice, see the [Alert Owner's Lifecycle Guide](alert-owner-lifecycle.md).
 
+## Read access policy
+
+When a `WatcherRegistry` is configured, reads fall into two groups. The table in `test_read_access_policy_table` (`contracts/alert-registry/src/read_policy_tests.rs`) checks the reads below against both groups.
+
+**Gated** (`querier` must be a registered watcher; otherwise `NotAWatcher`). These expose alert contents, or the expiry that [`get_alert_status`](#get_alert_status) already reports:
+
+- `get_alert`, `get_alert_active`, `get_alert_active_flag`, `get_alert_status`, `get_alert_owner`, `get_webhook_proposal_ledger`
+- `get_alert_expiry`, `is_alert_expired`
+- `get_alerts_by_owner`, `get_alerts_by_owner_paginated`, `get_alerts_by_owner_for_contract`
+- `get_alerts_for_contract`, `get_active_alerts_for_contract`, `get_contract_alerts_paginated`, `get_active_contract_alerts_paginated`, `get_active_contract_alerts_paged`, `get_alerts_by_ids`
+
+**Public** (no `querier`, no watcher check). These return identifiers, numbers or flags, never alert configuration:
+
+- Counts: `get_alert_count`, `get_active_alert_count`, `get_non_removed_alert_count`, `get_active_contract_alert_count`. They return numbers only, not alert contents. Gating them was considered and not done: it would change every caller of these getters, and the existing entries already document them as ungated.
+- Alert metadata: `is_alert_suspended`, `get_pending_alert_transfer`, `get_alert_tags`, `get_alert_ids_by_tag`, `get_alert_ids_by_owner`.
+- Registry state: `get_min_sync_ledger`, `is_watcher_gating_enabled`, `get_watcher_registry`, `get_admin`, `get_schema_version`.
+
+Adding a read to either group means adding a row to the table in `read_policy_tests.rs`. The test fails until the new read matches its group.
+
 ---
 
 ## Data Types
@@ -182,15 +201,18 @@ Updates the rules, active status, and optional expiry of an existing alert. Only
 
 ### `get_alert_expiry`
 
-Returns the optional expiry ledger stored for an alert, or `None` if the alert has no expiry (or does not exist).
+Returns the optional expiry ledger stored for an alert, or `None` if the alert has no expiry (or does not exist). Gated: it reports the same `expires_at_ledger` as [`get_alert_status`](#get_alert_status), so if a `WatcherRegistry` is configured, `querier` must be a registered watcher (see [Read access policy](#read-access-policy)).
 
 **Parameters**
 
 | Name | Type | Description |
 |---|---|---|
+| `querier` | `Address` | Caller address; checked against the `WatcherRegistry` when gating is enabled |
 | `config_id` | `u64` | Alert config ID |
 
 **Returns:** `Option<u32>` — the ledger sequence after which the alert is treated as inactive.
+
+**Errors:** `NotAWatcher` if watcher-gating is enabled and `querier` is not a registered watcher.
 
 **Expiry semantics:** an alert is considered expired once the current ledger sequence is at or after its `active_until_ledger`. Expired alerts are reported as inactive (`false`) by [`get_alert_active`](#get_alert_active), excluded from [`get_active_alerts_for_contract`](#get_active_alerts_for_contract), and omitted from the sync results of [`get_alerts_modified_since`](#get_alerts_modified_since) and [`get_alerts_modified_since_ledger`](#get_alerts_modified_since_ledger). The underlying record and its `active` flag are not modified, so clearing the expiry (via `update_alert` with `active_until_ledger = None`) makes the alert active again if its stored flag is `true`.
 
@@ -1107,7 +1129,7 @@ Sets or clears the optional expiry ledger (`active_until_ledger`) of an alert wi
 
 ### `is_alert_expired`
 
-Returns `true` when the alert has an expiry ledger and the current ledger sequence is at or past it. Returns `false` when no expiry is set, and also when the alert does not exist (no expiry is stored for it). Does not check the stored `active` flag and does not require auth.
+Returns `true` when the alert has an expiry ledger and the current ledger sequence is at or past it. Returns `false` when no expiry is set, and also when the alert does not exist (no expiry is stored for it). Does not check the stored `active` flag and does not require auth. Gated like [`get_alert_expiry`](#get_alert_expiry), for which it is the boolean form (see [Read access policy](#read-access-policy)).
 
 > **Boundary:** an alert is expired from the ledger equal to `active_until_ledger` onward (`ledger >= active_until_ledger`). The expiry prose in [`register_alert`](#register_alert) and [`get_alert_expiry`](#get_alert_expiry) uses the same rule. For the full lifecycle, see [Alert Owner's Lifecycle Guide](alert-owner-lifecycle.md).
 
@@ -1115,9 +1137,12 @@ Returns `true` when the alert has an expiry ledger and the current ledger sequen
 
 | Name | Type | Description |
 |---|---|---|
+| `querier` | `Address` | Caller address; checked against the `WatcherRegistry` when gating is enabled |
 | `config_id` | `u64` | Alert config ID |
 
 **Returns:** `bool`
+
+**Errors:** `NotAWatcher` if watcher-gating is enabled and `querier` is not a registered watcher.
 
 ---
 
@@ -1495,6 +1520,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `NoopWebhookRotation` | 23 | `propose_webhook` called with a hash that is already live or already pending |
 | `InvalidTtl` | 26 | `bump_alert` called with a TTL below `DEFAULT_TTL`, or `renew_alert_ttl_for` called with a TTL outside `DEFAULT_TTL..=MAX_TTL` |
 | `AdminTransferExpired` | 34 | `accept_admin_transfer` called after the proposal's `ADMIN_TRANSFER_EXPIRY_LEDGERS` (120,960 ledgers) have elapsed |
+| `IndexFull` | 40 | `register_alert`, `accept_alert_transfer`, or retarget would grow the owner's or target contract's index past `MAX_INDEX_ENTRIES` (4,096). Call `prune_owner_index` or `prune_contract_index` to drop expired IDs |
 
 ---
 

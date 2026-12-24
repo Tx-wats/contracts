@@ -747,10 +747,14 @@ fn test_gated_mode_expired_alert_reported_expired() {
     fixture
         .alert_client
         .set_alert_expiry(&owner, &id, &Some(now + 5));
-    assert!(!fixture.alert_client.is_alert_expired(&id));
+    assert!(!fixture
+        .alert_client
+        .is_alert_expired(&fixture.watcher, &id));
 
     test_utils::advance_ledger(&fixture.env, 5);
-    assert!(fixture.alert_client.is_alert_expired(&id));
+    assert!(fixture
+        .alert_client
+        .is_alert_expired(&fixture.watcher, &id));
 
     let cfg = fixture.alert_client.get_alert(&fixture.watcher, &id).unwrap();
     assert!(cfg.active);

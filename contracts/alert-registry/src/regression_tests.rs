@@ -2502,7 +2502,7 @@ fn test_regression_touch_alert_extends_tag_index_on_renew_and_bump() {
         env.as_contract(&client.address, || {
             env.storage()
                 .persistent()
-                .get_ttl(&crate::DataKey::TagIndex(tag.clone()))
+                .get_ttl(&crate::DataKey::TagIndex(owner.clone(), tag.clone()))
         })
     };
 
@@ -2517,8 +2517,8 @@ fn test_regression_touch_alert_extends_tag_index_on_renew_and_bump() {
     client.renew_alert_ttl(&owner, &id);
     assert_eq!(tag_ttl(&prod), crate::DEFAULT_TTL);
     assert_eq!(tag_ttl(&treasury), crate::DEFAULT_TTL);
-    assert_eq!(client.get_alert_ids_by_tag(&prod), vec![&env, id]);
-    assert_eq!(client.get_alert_ids_by_tag(&treasury), vec![&env, id]);
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &prod), vec![&env, id]);
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &treasury), vec![&env, id]);
 
     // Advance ledgers and bump: both TagIndex entries must extend to the bumped TTL.
     env.ledger().with_mut(|li| li.sequence_number += 1_000);
@@ -2530,8 +2530,8 @@ fn test_regression_touch_alert_extends_tag_index_on_renew_and_bump() {
     // Advance past the original DEFAULT_TTL: tag queries must still return the alert.
     env.ledger()
         .with_mut(|li| li.sequence_number += crate::DEFAULT_TTL + 100);
-    assert_eq!(client.get_alert_ids_by_tag(&prod), vec![&env, id]);
-    assert_eq!(client.get_alert_ids_by_tag(&treasury), vec![&env, id]);
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &prod), vec![&env, id]);
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &treasury), vec![&env, id]);
 }
 
 /// Regression test for #715: accepting an alert transfer must drop any staged

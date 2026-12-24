@@ -42,6 +42,8 @@ mod resource_limit_tests;
 #[cfg(test)]
 #[path = "storage_tier_tests.rs"]
 mod storage_tier_tests;
+#[cfg(test)]
+mod read_policy_tests;
 
 // ── TTL constants ─────────────────────────────────────────────────────────────
 
@@ -230,10 +232,16 @@ pub enum DataKey {
     /// rather than an [`AlertConfig`] field, so stored configs keep their
     /// encoding.
     SnoozeUntil(u64),
-    /// Stores the list of alert IDs currently tagged with a given tag,
-    /// maintained incrementally alongside [`DataKey::AlertTags`] by every
+    /// Stores the list of `owner`'s alert IDs currently tagged with a given
+    /// tag, maintained incrementally alongside [`DataKey::AlertTags`] by every
     /// mutator that sets or clears tags (#575).
-    TagIndex(String),
+    ///
+    /// Keyed by `(owner, tag)` (#729) so each owner's entry is capped and
+    /// written independently: one owner filling a common tag can only fail
+    /// their own `set_alert_tags`, never anyone else's. Entries written under
+    /// the former global `TagIndex(String)` key are unreachable after this
+    /// change; see the migration note on [`AlertRegistry::get_alert_ids_by_tag`].
+    TagIndex(Address, String),
     /// Admin-set per-owner override of the global per-owner alert limit, set via
     /// [`AlertRegistry::set_owner_alert_limit`] and removed by
     /// [`AlertRegistry::clear_owner_alert_limit`]. Absent means the owner uses
@@ -307,6 +315,19 @@ pub const MAX_REMOVALS_PER_CALL: u32 = 50;
 /// Maximum number of webhook rotations (propose or confirm) accepted by one
 /// `batch_propose_webhook` or `batch_confirm_webhook` call.
 pub const MAX_WEBHOOK_ROTATIONS_PER_CALL: u32 = 50;
+
+/// Maximum number of alert IDs held by one [`DataKey::OwnerIndex`] or
+/// [`DataKey::ContractIndex`] entry. Registrations, transfers and retargets
+/// that would grow an index past this are rejected with
+/// [`ContractError::IndexFull`]; call `prune_owner_index` or
+/// `prune_contract_index` to drop expired IDs.
+///
+/// Each index is a single persistent `Vec<u64>` entry. A `u64` element encodes
+/// as an `ScVal` (4-byte discriminant + 8-byte value) = 12 bytes, so the
+/// default 64 KiB contract-data entry limit fits about 5,460 IDs before the key
+/// and entry overhead are counted. `4_096` IDs is about 48 KiB, leaving headroom
+/// for those fixed costs.
+pub const MAX_INDEX_ENTRIES: u32 = 4_096;
 
 /// Errors returned by `AlertRegistry` entry points.
 #[contracterror]
@@ -445,6 +466,9 @@ pub enum ContractError {
     /// Returned by `batch_propose_webhook` and `batch_confirm_webhook` when the
     /// batch holds more than [`MAX_WEBHOOK_ROTATIONS_PER_CALL`] entries.
     TooManyWebhookRotations = 39,
+    /// Returned when adding an alert would grow the owner's or target
+    /// contract's index past [`MAX_INDEX_ENTRIES`].
+    IndexFull = 40,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -1675,7 +1699,42 @@ impl AlertRegistry {
 
     /// Return the ledger at which the alert stops being considered active, or
     /// `None` if no expiry is set (see [`AlertRegistry::set_alert_expiry`]).
-    pub fn get_alert_expiry(env: Env, config_id: u64) -> Option<u32> {
+    ///
+    /// Gated like [`AlertRegistry::get_alert_status`], which reports the same
+    /// `expires_at_ledger`: if a `WatcherRegistry` is configured, `querier`
+    /// must be a registered watcher.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
+    pub fn get_alert_expiry(
+        env: Env,
+        querier: Address,
+        config_id: u64,
+    ) -> Result<Option<u32>, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        Ok(Self::alert_expiry_ledger(&env, config_id))
+    }
+
+    /// Return `true` if the alert has an expiry that is at or before the
+    /// current ledger sequence, i.e. it should be treated as inactive.
+    ///
+    /// Gated for the same reason as [`AlertRegistry::get_alert_expiry`].
+    ///
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
+    pub fn is_alert_expired(
+        env: Env,
+        querier: Address,
+        config_id: u64,
+    ) -> Result<bool, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        Ok(Self::alert_is_expired(&env, config_id))
+    }
+
+    /// Ungated expiry lookup for internal callers (no watcher check).
+    fn alert_expiry_ledger(env: &Env, config_id: u64) -> Option<u32> {
         env.storage()
             .persistent()
             .get(&DataKey::AlertExpiry(config_id))
@@ -1689,11 +1748,10 @@ impl AlertRegistry {
         expiry.map_or(false, |until| until <= ledger)
     }
 
-    /// Return `true` if the alert has an expiry that is at or before the
-    /// current ledger sequence, i.e. it should be treated as inactive.
-    pub fn is_alert_expired(env: Env, config_id: u64) -> bool {
+    /// Ungated expiry check for internal callers (no watcher check).
+    fn alert_is_expired(env: &Env, config_id: u64) -> bool {
         Self::alert_expired_at(
-            Self::get_alert_expiry(env.clone(), config_id),
+            Self::alert_expiry_ledger(env, config_id),
             env.ledger().sequence(),
         )
     }
@@ -1738,6 +1796,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::InvalidWebhookHash`] if `webhook_hash` is the all-zero digest.
     /// Returns [`ContractError::InvalidRuleDescriptor`] if a rule is not a recognised descriptor.
     /// Returns [`ContractError::DuplicateRule`] if the same rule descriptor appears more than once.
+    /// Returns [`ContractError::IndexFull`] if the owner or target contract already has [`MAX_INDEX_ENTRIES`] alerts indexed.
     pub fn register_alert(
         env: Env,
         owner: Address,
@@ -2647,7 +2706,7 @@ impl AlertRegistry {
         Ok(Self::recount_contract_index(&env, &target))
     }
 
-    /// Remove IDs from `tag`'s tag index whose alert record no longer exists
+    /// Remove IDs from `owner`'s tag index for `tag` whose alert record no longer exists
     /// (it was removed or expired), leaving only IDs that still tag a live
     /// alert. Callable by anyone and requires no auth: it only removes entries
     /// that point at nothing.
@@ -2660,9 +2719,13 @@ impl AlertRegistry {
     ///
     /// # Errors
     /// Returns [`ContractError::Paused`] while the contract is paused.
-    pub fn prune_stale_tag_index(env: Env, tag: String) -> Result<u32, ContractError> {
+    pub fn prune_stale_tag_index(
+        env: Env,
+        owner: Address,
+        tag: String,
+    ) -> Result<u32, ContractError> {
         Self::assert_not_paused(&env)?;
-        Ok(Self::remove_stale_from_tag_index(&env, &tag))
+        Ok(Self::remove_stale_from_tag_index(&env, &owner, &tag))
     }
 
     /// The owner-index position the next [`AlertRegistry::prune_expired_alerts`]
@@ -2975,7 +3038,7 @@ impl AlertRegistry {
 
         // The recipient starts clean: the previous owner's tags, snooze, and
         // expiry are not theirs to inherit silently (#576).
-        let tags_cleared = Self::clear_alert_tags(&env, config_id);
+        let tags_cleared = Self::clear_alert_tags(&env, &old_owner, config_id);
         let snooze_cleared = env
             .storage()
             .persistent()
@@ -3310,6 +3373,9 @@ impl AlertRegistry {
     /// [`MAX_TAGS_PER_ALERT`] entries.
     /// Returns [`ContractError::InvalidTag`] if any tag is empty or exceeds
     /// [`MAX_TAG_LEN`] bytes.
+    /// Returns [`ContractError::IndexFull`] if the owner already has
+    /// [`MAX_INDEX_ENTRIES`] alerts tagged with one of the supplied tags. The
+    /// cap is per owner (#729), so it never blocks another owner.
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("tags"))` with data
@@ -3363,9 +3429,9 @@ impl AlertRegistry {
 
         // Keep the tag -> alert-ids index (#575) in sync: drop this alert from
         // every tag it previously had, then add it to every tag it now has.
-        Self::clear_alert_tags(&env, config_id);
+        Self::clear_alert_tags(&env, &caller, config_id);
         for i in 0..tags.len() {
-            Self::add_to_tag_index(&env, &tags.get(i).unwrap(), config_id);
+            Self::add_to_tag_index(&env, &caller, &tags.get(i).unwrap(), config_id)?;
         }
         config.updated_at = env.ledger().timestamp();
         config.updated_ledger = env.ledger().sequence();
@@ -3398,16 +3464,25 @@ impl AlertRegistry {
             .unwrap_or_else(|| vec![&env])
     }
 
-    /// Retrieve the IDs of every alert currently tagged with `tag` (#575).
+    /// Retrieve the IDs of every alert owned by `owner` that is tagged with
+    /// `tag` (#575, #729).
     ///
     /// Backed by [`DataKey::TagIndex`], maintained incrementally by
     /// [`AlertRegistry::set_alert_tags`] (and cleared on
     /// [`AlertRegistry::accept_alert_transfer`]), so this never has to scan
-    /// every alert. Returns an empty vec if no live alert currently has
-    /// `tag`.
+    /// every alert. Returns an empty vec if none of `owner`'s live alerts
+    /// currently has `tag`.
+    ///
+    /// # Migration (#729)
+    /// The index was previously one global entry per tag. It is now scoped per
+    /// owner, and the old entries are not read. The tag feature ships in the
+    /// Unreleased section of the CHANGELOG, so no deployment is expected to hold
+    /// legacy entries. If one does, its alerts stop appearing here until each
+    /// owner re-applies their tags with `set_alert_tags`, which writes the
+    /// owner-scoped index. The orphaned global entries expire by TTL.
     #[must_use]
-    pub fn get_alert_ids_by_tag(env: Env, tag: String) -> Vec<u64> {
-        Self::tag_index(&env, &tag)
+    pub fn get_alert_ids_by_tag(env: Env, owner: Address, tag: String) -> Vec<u64> {
+        Self::tag_index(&env, &owner, &tag)
     }
 
     /// Return the rule descriptors recognized by [`AlertRegistry::validate_rule`]
@@ -3845,7 +3920,7 @@ impl AlertRegistry {
                 cfg.active
                     && !Self::is_alert_suspended(&env, config_id)
                     && !Self::is_snoozed(&env, config_id)
-                    && !Self::is_alert_expired(env.clone(), config_id)
+                    && !Self::alert_is_expired(&env, config_id)
             }))
     }
 
@@ -3890,7 +3965,7 @@ impl AlertRegistry {
             .map(|config| {
                 let is_suspended = Self::is_alert_suspended(&env, config_id);
                 let is_snoozed = Self::is_snoozed(&env, config_id);
-                let is_expired = Self::is_alert_expired(env.clone(), config_id);
+                let is_expired = Self::alert_is_expired(&env, config_id);
                 let is_currently_active = config.active && !is_suspended && !is_snoozed && !is_expired;
 
                 AlertStatus {
@@ -4438,7 +4513,7 @@ impl AlertRegistry {
                 // Use the same boundary as `is_alert_expired` (#712): the
                 // alert stops being active at its expiry ledger.
                 if !Self::alert_expired_at(
-                    Self::get_alert_expiry(env.clone(), alert.id),
+                    Self::alert_expiry_ledger(&env, alert.id),
                     current_ledger,
                 ) {
                     actual_active = actual_active.saturating_add(1);
@@ -4706,7 +4781,7 @@ impl AlertRegistry {
             // reverse `TagIndex` entries it seeded are otherwise never
             // cleaned up — pruning would otherwise leak a dangling ID into
             // every tag the alert ever had (#778).
-            Self::clear_alert_tags(env, id);
+            Self::clear_alert_tags(env, owner, id);
             if let Some(target) = storage.get::<DataKey, Address>(&DataKey::AlertTarget(id)) {
                 storage.remove(&DataKey::AlertTarget(id));
                 // Record target if not already in the list.
@@ -4850,29 +4925,41 @@ impl AlertRegistry {
             .remove(&DataKey::PendingTransfer(config_id));
     }
 
-    /// Alert IDs currently tagged with `tag` (#575). Empty if `tag` has never
-    /// been used or no longer tags any alert.
-    fn tag_index(env: &Env, tag: &String) -> Vec<u64> {
+    /// IDs of `owner`'s alerts currently tagged with `tag` (#575). Empty if
+    /// `tag` has never been used or no longer tags any of their alerts.
+    fn tag_index(env: &Env, owner: &Address, tag: &String) -> Vec<u64> {
         env.storage()
             .persistent()
-            .get(&DataKey::TagIndex(tag.clone()))
+            .get(&DataKey::TagIndex(owner.clone(), tag.clone()))
             .unwrap_or_else(|| vec![env])
     }
 
-    fn add_to_tag_index(env: &Env, tag: &String, config_id: u64) {
-        let mut ids = Self::tag_index(env, tag);
+    /// Add `config_id` to `owner`'s index for `tag`. Fails with
+    /// [`ContractError::IndexFull`] once the entry holds [`MAX_INDEX_ENTRIES`]
+    /// IDs, so the single entry stays under the ledger entry size limit (#729).
+    fn add_to_tag_index(
+        env: &Env,
+        owner: &Address,
+        tag: &String,
+        config_id: u64,
+    ) -> Result<(), ContractError> {
+        let mut ids = Self::tag_index(env, owner, tag);
         if !ids.contains(&config_id) {
+            if ids.len() >= MAX_INDEX_ENTRIES {
+                return Err(ContractError::IndexFull);
+            }
             ids.push_back(config_id);
         }
-        let key = DataKey::TagIndex(tag.clone());
+        let key = DataKey::TagIndex(owner.clone(), tag.clone());
         env.storage().persistent().set(&key, &ids);
         env.storage()
             .persistent()
             .extend_ttl(&key, DEFAULT_TTL, DEFAULT_TTL);
+        Ok(())
     }
 
-    fn remove_from_tag_index(env: &Env, tag: &String, config_id: u64) {
-        let ids = Self::tag_index(env, tag);
+    fn remove_from_tag_index(env: &Env, owner: &Address, tag: &String, config_id: u64) {
+        let ids = Self::tag_index(env, owner, tag);
         let mut kept: Vec<u64> = vec![env];
         for i in 0..ids.len() {
             let id = ids.get(i).unwrap();
@@ -4880,7 +4967,7 @@ impl AlertRegistry {
                 kept.push_back(id);
             }
         }
-        let key = DataKey::TagIndex(tag.clone());
+        let key = DataKey::TagIndex(owner.clone(), tag.clone());
         if kept.is_empty() {
             env.storage().persistent().remove(&key);
         } else {
@@ -4888,11 +4975,11 @@ impl AlertRegistry {
         }
     }
 
-    /// Drop IDs from `tag`'s tag index whose alert record no longer exists,
+    /// Drop IDs from `owner`'s tag index for `tag` whose alert record no longer exists,
     /// rewriting the index with only the IDs that still tag a live alert.
     /// Returns the number of stale IDs removed.
-    fn remove_stale_from_tag_index(env: &Env, tag: &String) -> u32 {
-        let ids = Self::tag_index(env, tag);
+    fn remove_stale_from_tag_index(env: &Env, owner: &Address, tag: &String) -> u32 {
+        let ids = Self::tag_index(env, owner, tag);
         let mut kept: Vec<u64> = vec![env];
         for id in ids.iter() {
             if env.storage().persistent().has(&DataKey::Alert(id)) {
@@ -4901,7 +4988,7 @@ impl AlertRegistry {
         }
         let dropped = ids.len() - kept.len();
         if dropped > 0 {
-            let key = DataKey::TagIndex(tag.clone());
+            let key = DataKey::TagIndex(owner.clone(), tag.clone());
             if kept.is_empty() {
                 env.storage().persistent().remove(&key);
             } else {
@@ -4915,16 +5002,18 @@ impl AlertRegistry {
     }
 
     /// Clears every tag stored for `config_id`: removes the alert from each
-    /// tag's [`DataKey::TagIndex`] and deletes its [`DataKey::AlertTags`]
-    /// entry. Returns the number of tags that were cleared (#575, #576).
-    fn clear_alert_tags(env: &Env, config_id: u64) -> u32 {
+    /// of `owner`'s [`DataKey::TagIndex`] entries and deletes its
+    /// [`DataKey::AlertTags`] entry. `owner` must be the alert's owner at the
+    /// time the tags were written. Returns the number of tags that were
+    /// cleared (#575, #576).
+    fn clear_alert_tags(env: &Env, owner: &Address, config_id: u64) -> u32 {
         let tags: Vec<String> = env
             .storage()
             .persistent()
             .get(&DataKey::AlertTags(config_id))
             .unwrap_or_else(|| vec![env]);
         for i in 0..tags.len() {
-            Self::remove_from_tag_index(env, &tags.get(i).unwrap(), config_id);
+            Self::remove_from_tag_index(env, owner, &tags.get(i).unwrap(), config_id);
         }
         env.storage()
             .persistent()
@@ -4966,7 +5055,7 @@ impl AlertRegistry {
         // Drop this alert from every tag's `TagIndex`, not just its own
         // `AlertTags` entry — otherwise the reverse index keeps a dangling ID
         // for a removed alert forever (#778).
-        Self::clear_alert_tags(env, config_id);
+        Self::clear_alert_tags(env, &config.owner, config_id);
         env.storage()
             .persistent()
             .remove(&DataKey::SnoozeUntil(config_id));
@@ -5062,7 +5151,7 @@ impl AlertRegistry {
         // stays valid while tagged alerts are live (#714).
         if let Some(tags) = storage.get::<_, Vec<String>>(&DataKey::AlertTags(config_id)) {
             for i in 0..tags.len() {
-                let tag_key = DataKey::TagIndex(tags.get(i).unwrap());
+                let tag_key = DataKey::TagIndex(config.owner.clone(), tags.get(i).unwrap());
                 if storage.has(&tag_key) {
                     storage.extend_ttl(&tag_key, ttl, ttl);
                 }
@@ -5236,6 +5325,9 @@ impl AlertRegistry {
     /// Append `id` to the owner's index and persist it with a refreshed TTL.
     fn push_owner_index(env: &Env, owner: &Address, id: u64) -> Result<(), ContractError> {
         let mut ids = Self::owner_index(env, owner);
+        if ids.len() >= MAX_INDEX_ENTRIES {
+            return Err(ContractError::IndexFull);
+        }
         for i in 0..ids.len() {
             if ids.get(i).unwrap() == id {
                 return Err(ContractError::DuplicateAlertId);
@@ -5261,6 +5353,9 @@ impl AlertRegistry {
     /// Append `id` to the contract's index and persist it with a refreshed TTL.
     fn push_contract_index(env: &Env, target: &Address, id: u64) -> Result<(), ContractError> {
         let mut ids = Self::contract_index(env, target);
+        if ids.len() >= MAX_INDEX_ENTRIES {
+            return Err(ContractError::IndexFull);
+        }
         for i in 0..ids.len() {
             if ids.get(i).unwrap() == id {
                 return Err(ContractError::DuplicateAlertId);
@@ -5381,7 +5476,7 @@ impl AlertRegistry {
             {
                 if cfg.active
                     && !Self::is_snoozed(env, id)
-                    && !Self::is_alert_expired(env.clone(), id)
+                    && !Self::alert_is_expired(env, id)
                     && !Self::is_alert_suspended(env, id)
                 {
                     out.push_back(cfg);

@@ -47,6 +47,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed — alert-registry error-code collisions
 
+### Changed — alert-registry expiry reads are gated
+
+- **`get_alert_expiry` and `is_alert_expired` now take a `querier` argument** and,
+  when a `WatcherRegistry` is configured, reject non-watchers with `NotAWatcher`, the
+  same as `get_alert_status`, which reports the same expiry. `is_alert_expired` now
+  returns `Result<bool, ContractError>` and `get_alert_expiry` returns
+  `Result<Option<u32>, ContractError>`. Callers must pass a `querier`. The per-owner
+  and per-contract counts stay public; see "Read access policy" in `docs/alert-registry.md`.
+
+### Fixed — alert-registry shared tag index griefing
+
+- **Tag index scoped per owner.** `DataKey::TagIndex` is keyed by `(owner, tag)` and
+  capped at `MAX_INDEX_ENTRIES`, so one owner filling a common tag can no longer make
+  `set_alert_tags` fail for everyone else. `get_alert_ids_by_tag` now takes an `owner`
+  argument. Legacy global entries are not read; owners re-apply tags to rebuild them.
+
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
 
   Note: this entry describes a fix that is not actually present in the current `alert-registry` source — `AdminTransferExpired`, `NotAGuardian` and `TooManyTags` are each still declared twice with colliding discriminants (#761/#760 found this incidentally; it is unrelated to and not fixed by either issue).
@@ -75,6 +91,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `clear_owner_alert_limit(admin, owner)` removes the override, and
   `get_owner_alert_limit_override(owner)` reads it. Registration and incoming alert
   transfers both honour the override. Both setters emit `admin.ownerlim`.
+- **Index cap.** `OwnerIndex` and `ContractIndex` entries are capped at
+  `MAX_INDEX_ENTRIES` (4,096) IDs so each single `Vec<u64>` stays under the
+  ledger entry size limit. Registrations, transfers and retargets past the cap
+  fail with the new `ContractError::IndexFull` (code 40).
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach
   up to `MAX_TAGS_PER_ALERT` (8) tags to an alert, each 1 to `MAX_TAG_LEN` (32)
   bytes. `get_alert_tags(config_id)` returns them, or an empty vec if none were set.

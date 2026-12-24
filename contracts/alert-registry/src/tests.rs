@@ -4268,6 +4268,136 @@ fn test_get_alerts_by_ids_rejects_input_above_max_page_size() {
     );
 }
 
+// Index entries are hard-capped at MAX_INDEX_ENTRIES so the single Vec<u64>
+// entry stays under the ledger entry size limit (#732). Seed the index directly
+// rather than registering thousands of alerts.
+fn seed_index(env: &Env, contract_id: &Address, key: DataKey, len: u32) {
+    let mut ids: Vec<u64> = vec![env];
+    for i in 0..len {
+        ids.push_back(1_000 + u64::from(i));
+    }
+    env.as_contract(contract_id, || {
+        env.storage().persistent().set(&key, &ids);
+    });
+}
+
+#[test]
+fn test_owner_index_cap_rejects_registration_at_max_index_entries() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(AlertRegistry, (&admin,));
+    let client = AlertRegistryClient::new(&env, &contract_id);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+
+    // One slot left: the registration fills the index exactly to the cap.
+    seed_index(
+        &env,
+        &contract_id,
+        DataKey::OwnerIndex(owner.clone()),
+        MAX_INDEX_ENTRIES - 1,
+    );
+    client.register_alert(&owner, &target, &str(&env, "last"), &hash64(&env), &rules);
+
+    // At the cap: the next registration is rejected and the index is unchanged.
+    assert_eq!(
+        client
+            .try_register_alert(&owner, &target, &str(&env, "over"), &hash64(&env), &rules)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::IndexFull
+    );
+    let len = env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .get::<DataKey, Vec<u64>>(&DataKey::OwnerIndex(owner.clone()))
+            .unwrap()
+            .len()
+    });
+    assert_eq!(len, MAX_INDEX_ENTRIES);
+}
+
+#[test]
+fn test_contract_index_cap_rejects_registration_at_max_index_entries() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(AlertRegistry, (&admin,));
+    let client = AlertRegistryClient::new(&env, &contract_id);
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    seed_index(
+        &env,
+        &contract_id,
+        DataKey::ContractIndex(target.clone()),
+        MAX_INDEX_ENTRIES,
+    );
+
+    assert_eq!(
+        client
+            .try_register_alert(
+                &owner,
+                &target,
+                &str(&env, "over"),
+                &hash64(&env),
+                &vec![&env, str(&env, "rule:transfer")],
+            )
+            .unwrap_err()
+            .unwrap(),
+        ContractError::IndexFull
+    );
+}
+
+// Tag indexes are scoped per owner (#729): one owner filling a common tag to
+// MAX_INDEX_ENTRIES must not make set_alert_tags fail for any other owner.
+#[test]
+fn test_full_tag_index_for_one_owner_does_not_block_another() {
+    let (env, _admin, client) = setup();
+    let contract_id = client.address.clone();
+    let attacker = Address::generate(&env);
+    let victim = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+    let common = str(&env, "common");
+
+    // The attacker's entry for "common" is already at the cap.
+    seed_index(
+        &env,
+        &contract_id,
+        DataKey::TagIndex(attacker.clone(), common.clone()),
+        MAX_INDEX_ENTRIES,
+    );
+
+    // The attacker's own alert cannot take the tag any more.
+    let attacker_id = client.register_alert(
+        &attacker,
+        &target,
+        &str(&env, "attacker"),
+        &hash64(&env),
+        &rules,
+    );
+    assert_eq!(
+        client
+            .try_set_alert_tags(&attacker, &attacker_id, &vec![&env, common.clone()])
+            .unwrap_err()
+            .unwrap(),
+        ContractError::IndexFull
+    );
+
+    // The victim's index for the same tag is separate, so tagging succeeds.
+    let victim_id =
+        client.register_alert(&victim, &target, &str(&env, "victim"), &hash64(&env), &rules);
+    client.set_alert_tags(&victim, &victim_id, &vec![&env, common.clone()]);
+    assert_eq!(
+        client.get_alert_ids_by_tag(&victim, &common),
+        vec![&env, victim_id]
+    );
+    assert_eq!(client.get_alert_ids_by_tag(&attacker, &common).len(), MAX_INDEX_ENTRIES);
+}
+
 #[test]
 fn test_list_getters_pair_ids_with_configs_after_gaps() {
     let (env, admin, client) = setup();
@@ -7451,13 +7581,13 @@ fn test_remove_alert_clears_tag_index() {
     let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
     client.set_alert_tags(&owner, &id, &tags);
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(tag), vec![&env, id]);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), vec![&env, id]);
     }
 
     client.remove_alert(&owner, &id);
 
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 0);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 0);
     }
 }
 
@@ -7480,13 +7610,13 @@ fn test_batch_remove_alert_clears_tag_index() {
         client.set_alert_tags(&owner, &id, &tags);
     }
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 3);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 3);
     }
 
     client.batch_remove_alert(&owner, &ids);
 
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 0);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 0);
     }
 }
 
@@ -7505,13 +7635,13 @@ fn test_admin_remove_alert_clears_tag_index() {
     let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
     client.set_alert_tags(&owner, &id, &tags);
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(tag), vec![&env, id]);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), vec![&env, id]);
     }
 
     client.remove_alert_by_admin(&admin, &id);
 
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(tag).len(), 0);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 0);
     }
 }
 
@@ -8351,17 +8481,17 @@ fn test_expiry_boundary_agrees_between_is_alert_expired_and_recount() {
 
     // expiry - 1: still active and still counted
     env.ledger().with_mut(|li| li.sequence_number = 199);
-    assert!(!client.is_alert_expired(&id));
+    assert!(!client.is_alert_expired(&owner, &id));
     assert_eq!(client.recount_owner_counters(&admin, &owner), 1);
 
     // expiry ledger: expired (exclusive boundary) and no longer counted
     env.ledger().with_mut(|li| li.sequence_number = 200);
-    assert!(client.is_alert_expired(&id));
+    assert!(client.is_alert_expired(&owner, &id));
     assert_eq!(client.recount_owner_counters(&admin, &owner), 0);
 
     // expiry + 1: remains expired and uncounted
     env.ledger().with_mut(|li| li.sequence_number = 201);
-    assert!(client.is_alert_expired(&id));
+    assert!(client.is_alert_expired(&owner, &id));
     assert_eq!(client.recount_owner_counters(&admin, &owner), 0);
 }
 
