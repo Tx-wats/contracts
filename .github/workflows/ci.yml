@@ -142,6 +142,18 @@ jobs:
       - name: Check README snippets against contract spec
         run: bash scripts/check-readme-snippets.sh
 
+      # Issue #826 — Run the release ABI generation (publish-abis.yml) on PRs so a
+      # CLI change that breaks it is caught before a release is cut.
+      - name: Generate ABIs (dry run of publish-abis.yml)
+        run: |
+          mkdir -p abi
+          stellar contract info interface \
+            --wasm target/wasm32-unknown-unknown/release/alert_registry.wasm \
+            --output json > abi/alert-registry.json
+          stellar contract info interface \
+            --wasm target/wasm32-unknown-unknown/release/watcher_registry.wasm \
+            --output json > abi/watcher-registry.json
+
   # Issue #102, #280 — Build and test TypeScript bindings in PR CI
   bindings-check:
     name: Check TypeScript bindings

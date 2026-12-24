@@ -50,15 +50,17 @@ jobs:
             | sudo tar -xz -C /usr/local/bin stellar
           stellar --version
 
+      # stellar-cli 28.0.0 has no `contract bindings json` subcommand; the
+      # interface spec is emitted by `contract info interface --output json`.
       - name: Generate ABIs
         run: |
           mkdir -p abi
-          stellar contract bindings json \
+          stellar contract info interface \
             --wasm target/wasm32-unknown-unknown/release/alert_registry.wasm \
-            --output abi/alert-registry.json
-          stellar contract bindings json \
+            --output json > abi/alert-registry.json
+          stellar contract info interface \
             --wasm target/wasm32-unknown-unknown/release/watcher_registry.wasm \
-            --output abi/watcher-registry.json
+            --output json > abi/watcher-registry.json
 
       - name: Install cargo-cyclonedx
         run: cargo install cargo-cyclonedx --locked
