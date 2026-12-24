@@ -355,6 +355,15 @@ jobs:
       - name: Cargo audit
         run: cargo audit
 
+      # Fuzz crates are separate workspaces with their own Cargo.lock files.
+      - name: Cargo audit (alert-registry fuzz)
+        working-directory: contracts/alert-registry/fuzz
+        run: cargo audit
+
+      - name: Cargo audit (watcher-registry fuzz)
+        working-directory: contracts/watcher-registry/fuzz
+        run: cargo audit
+
   # License, banned-crate, duplicate-version, and source policy (deny.toml).
   # Advisories stay with cargo audit above.
   deny:
