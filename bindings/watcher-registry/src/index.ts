@@ -219,8 +219,8 @@ export type NetworkName = "testnet" | "mainnet";
 // Mirrors the on-chain `WatcherRegistryConfiguration` struct returned by
 // `get_configuration()`. Dashboards can fetch the full registry state in a
 // single call instead of invoking `get_admins`, `is_paused`,
-// `get_timelock_delay`, `get_pending_action`, `get_pending_admin_transfer`
-// and `get_watcher_count` separately.
+// `get_timelock_delay`, `get_pending_action`, `get_pending_admin_transfer`,
+// `get_watcher_count`, `get_guardian` and `get_schema_version` separately.
 //
 // The generated `Client` exposes `get_configuration()` which resolves to this
 // shape (the generated XDR type is structurally compatible).
@@ -238,6 +238,15 @@ export interface WatcherRegistryConfiguration {
   pendingAdminTransfer: unknown | null;
   /** Number of registered watchers. */
   watcherCount: number;
+  /**
+   * The configured guardian address, if any. Unlike the dedicated
+   * `getGuardian()` wrapper (which surfaces the contract's
+   * `GuardianNotSet` error as `null`), this field comes straight from the
+   * same aggregated snapshot as everything else in this interface.
+   */
+  guardian: string | null;
+  /** Stored storage schema version (`0` for pre-versioning deployments). */
+  schemaVersion: number;
 }
 
 export const networks = {

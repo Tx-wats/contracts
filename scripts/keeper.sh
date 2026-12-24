@@ -7,12 +7,13 @@
 #   ./scripts/keeper.sh prune --owners-file owners.txt [--max-passes 100]
 #   ./scripts/keeper.sh prune-contracts --targets-file targets.txt
 #   ./scripts/keeper.sh sync --state-dir keeper-state [--start-ledger N]
+#   ./scripts/keeper.sh watchers --watchers-file watchers.txt  # bump_watcher_ttl on watcher-registry
 #
 # Environment:
 #   NETWORK                 testnet (default) or mainnet
 #   STELLAR_IDENTITY        Stellar CLI identity paying fees (default: keeper)
 #   ALERT_REGISTRY_ID       AlertRegistry contract ID
-#   WATCHER_REGISTRY_ID     WatcherRegistry contract ID (instance subcommand only)
+#   WATCHER_REGISTRY_ID     WatcherRegistry contract ID (instance and watchers subcommands)
 #   MAINNET_RPC_URL         required when NETWORK=mainnet
 #
 # The bump entrypoints need no auth, so the identity only pays fees. See
@@ -203,14 +204,65 @@ cmd_sync() {
   python3 "$(dirname "${BASH_SOURCE[0]}")/keeper_sync.py" "${args[@]}"
 }
 
+# Bump the WatcherInfo/WatcherScope TTL for every address in
+# --watchers-file (one per line, # comments allowed), chunking into groups
+# of 100 (WatcherRegistry::MAX_PAGE_SIZE) since bump_watcher_ttl rejects an
+# oversized batch outright rather than truncating it.
+cmd_watchers() {
+  local watchers_file="" watcher failures=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --watchers-file) watchers_file="${2:?--watchers-file needs a value}"; shift 2 ;;
+      *) echo "Unknown argument: $1" >&2; exit 1 ;;
+    esac
+  done
+  [[ -n "$watchers_file" ]] || { echo "Error: --watchers-file required" >&2; exit 1; }
+  require_env WATCHER_REGISTRY_ID
+
+  local chunk=() chunk_num=0
+  flush_chunk() {
+    [[ ${#chunk[@]} -eq 0 ]] && return 0
+    chunk_num=$((chunk_num + 1))
+    local json="[" i
+    for i in "${!chunk[@]}"; do
+      [[ $i -gt 0 ]] && json+=","
+      json+="\"${chunk[$i]}\""
+    done
+    json+="]"
+    echo "==> bump_watcher_ttl: chunk $chunk_num (${#chunk[@]} watcher(s))"
+    if ! invoke "$WATCHER_REGISTRY_ID" bump_watcher_ttl --watchers "$json" >/dev/null; then
+      echo "==> FAILED bump_watcher_ttl chunk $chunk_num" >&2
+      failures=$((failures + 1))
+    fi
+    chunk=()
+  }
+
+  while read -r watcher; do
+    if [[ -z "$watcher" || "$watcher" == \#* ]]; then
+      continue
+    fi
+    chunk+=("$watcher")
+    if [[ ${#chunk[@]} -ge 100 ]]; then
+      flush_chunk
+    fi
+  done < "$watchers_file"
+  flush_chunk
+
+  if [[ $failures -gt 0 ]]; then
+    echo "Error: $failures bump_watcher_ttl chunk(s) failed" >&2
+    exit 1
+  fi
+}
+
 case "${1:-}" in
   instance) shift; cmd_instance "$@" ;;
   alerts)   shift; cmd_alerts "$@" ;;
   prune)    shift; cmd_prune "$@" ;;
   prune-contracts) shift; cmd_prune_contracts "$@" ;;
   sync)     shift; cmd_sync "$@" ;;
+  watchers) shift; cmd_watchers "$@" ;;
   *)
-    sed -n '2,14p' "$0" >&2
+    sed -n '2,16p' "$0" >&2
     exit 1
     ;;
 esac
