@@ -435,24 +435,6 @@ Emitted when an alert's tags are replaced via `set_alert_tags`.
 
 ---
 
-### `alert.rm_all`
-
-Emitted once per call to `remove_all_alerts` when at least one of the caller's
-alerts was removed. Carries the total affected count rather than one event per
-alert, keeping the bulk operation's footprint constant.
-
-| Field | Value |
-|---|---|
-| Topic 0 | `Symbol("alert")` |
-| Topic 1 | `Symbol("rm_all")` |
-| Data | `(caller: Address, count: u32)` |
-
-> No event is emitted if `count` is `0` (e.g. the caller has no alerts).
-
-**Status:** ✅ implemented (`remove_all_alerts`)
-
----
-
 ### `alert.expiry`
 
 Emitted when an alert's expiry ledger is set or changed via `set_alert_expiry`.
@@ -718,18 +700,18 @@ Emitted when a watcher address is de-authorised.
 
 ### `watcher.info`
 
-Emitted when a watcher's metadata (e.g. its endpoint or description) is
-updated via `set_watcher_info`.
+Emitted when a watcher's metadata (`WatcherInfo`) is set via
+`set_watcher_info`.
 
 | Field | Value |
 |---|---|
 | Topic 0 | `Symbol("watcher")` |
 | Topic 1 | `Symbol("info")` |
-| Data | `(watcher: Address, caller: Address)` |
+| Data | `(watcher: Address, label: String, operator: String)` |
 
-> The new metadata is intentionally omitted from the event data — it is
-> already stored on-chain and can be read via `get_watcher_info`. Omitting it
-> keeps the payload small.
+> Only a set emits this event. Clearing metadata (`set_watcher_info` with
+> `None`) removes the stored `WatcherInfo` without emitting anything, so an
+> indexer cannot observe a clear from this topic.
 
 **Status:** ✅ implemented (`set_watcher_info`)
 
@@ -821,27 +803,6 @@ If you only need revocations, subscribing to `watcher.remove` alone is
 sufficient — `replace_watcher` always emits it. Subscribe to
 `watcher.replace` as well only when you also need the `new_watcher` half of
 the rotation.
-
----
-
-### `watcher.info`
-
-Emitted when a watcher's metadata (`WatcherInfo`) is set or cleared via
-`set_watcher_info`.
-
-| Field | Value |
-|---|---|
-| Topic 0 | `Symbol("watcher")` |
-| Topic 1 | `Symbol("info")` |
-| Data (set) | `(watcher: Address, info: Option<WatcherInfo>)` where `info` is `Some(...)` |
-| Data (clear) | `(watcher: Address, info: Option<WatcherInfo>)` where `info` is `None` |
-
-Both shapes use the same topics and the same tuple layout; the only difference
-is whether the `Option` is `Some` or `None`. Clearing metadata emits the event
-with a `None` payload so indexers can drop stale metadata instead of continuing
-to display the previously-set values.
-
-**Status:** ✅ implemented (`set_watcher_info`)
 
 ---
 

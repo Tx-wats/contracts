@@ -9,6 +9,7 @@ Checks:
 2. Every event emitted in contract source is marked as implemented (✅) in docs/events.md.
 3. Every doc entry marked as implemented (✅) actually exists in contract source code.
 4. Planned events (🔲) must not be emitted in source code without being updated to implemented.
+5. Each event heading appears at most once within its contract section.
 """
 
 import os
@@ -59,16 +60,21 @@ def extract_source_events(file_path: str) -> set:
     return events
 
 
-def parse_doc_events(doc_path: str) -> dict:
-    """Parse docs/events.md into contract sections with their events and status."""
+def parse_doc_events(doc_path: str) -> tuple:
+    """Parse docs/events.md into contract sections with their events and status.
+
+    Returns (doc_data, duplicates), where duplicates lists event headings that
+    appear more than once within the same contract section.
+    """
     with open(doc_path, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
     doc_data = {"AlertRegistry": {}, "WatcherRegistry": {}}
+    duplicates = []
     current_contract = None
     current_events = []
 
-    for line in lines:
+    for lineno, line in enumerate(lines, start=1):
         line_str = line.strip()
         if line_str.startswith("## "):
             contract_heading = line_str.replace("## ", "").strip()
@@ -87,6 +93,8 @@ def parse_doc_events(doc_path: str) -> dict:
             heading = re.sub(r"\s*\([^)]*\)\s*$", "", heading).strip()
             current_events = [name.strip() for name in heading.split("/") if "." in name]
             for event_name in current_events:
+                if event_name in doc_data[current_contract]:
+                    duplicates.append(f"{current_contract}.{event_name} (line {lineno})")
                 doc_data[current_contract][event_name] = {"status": "unknown"}
 
         elif current_contract and current_events and line_str.startswith("**Status:**"):
@@ -100,7 +108,7 @@ def parse_doc_events(doc_path: str) -> dict:
             for event_name in current_events:
                 doc_data[current_contract][event_name]["data"] = line_str
 
-    return doc_data
+    return doc_data, duplicates
 
 
 def check_config_event_payloads(contract_name: str, doc_events: dict) -> bool:
@@ -131,8 +139,15 @@ def check_config_event_payloads(contract_name: str, doc_events: dict) -> bool:
 
 def main():
     print("Checking event emissions in source code against docs/events.md...")
-    doc_data = parse_doc_events(DOC_PATH)
+    doc_data, duplicates = parse_doc_events(DOC_PATH)
     has_error = False
+
+    # Check 0: each event must have exactly one section per contract
+    if duplicates:
+        print("❌ ERROR: Duplicate event headings in docs/events.md (merge into one section per event):")
+        for d in duplicates:
+            print(f"   - {d}")
+        has_error = True
 
     for contract_name, source_file in CONTRACTS.items():
         print(f"\n--- Checking {contract_name} ({os.path.relpath(source_file, REPO_ROOT)}) ---")
