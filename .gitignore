@@ -27,6 +27,9 @@ abi/
 # Stellar CLI local config
 .stellar/
 
+# deploy.sh progress state (contract IDs of in-flight deployments, for --resume)
+.deploy-state/
+
 # Environment secrets
 .env
 .env.*

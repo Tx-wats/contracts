@@ -17,6 +17,7 @@ parse_args() {
   CONTRACT_ID="${CONTRACT_ID:-}"
   NO_GATING="${NO_GATING:-false}"
   ASSUME_YES="${ASSUME_YES:-false}"
+  RESUME="${RESUME:-false}"
   WATCHERS=()
 
   while [[ $# -gt 0 ]]; do
@@ -26,11 +27,12 @@ parse_args() {
       --contract-id) CONTRACT_ID="${2:?--contract-id needs a value}"; shift 2 ;;
       --no-gating)   NO_GATING=true;                                  shift 1 ;;
       --yes|-y)      ASSUME_YES=true;                                 shift 1 ;;
+      --resume)      RESUME=true;                                     shift 1 ;;
       --watcher)     WATCHERS+=("${2:?--watcher needs a value}");      shift 2 ;;
       *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
   done
-  export NETWORK CONTRACT CONTRACT_ID NO_GATING ASSUME_YES
+  export NETWORK CONTRACT CONTRACT_ID NO_GATING ASSUME_YES RESUME
 }
 
 # On mainnet, require interactive confirmation unless --yes was given.

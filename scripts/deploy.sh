@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # scripts/deploy.sh — Deploy both contracts to Stellar (testnet or mainnet)
-# Usage: ./scripts/deploy.sh [--network testnet|mainnet] [--watcher <address>]... [--no-gating] [--yes]
+# Usage: ./scripts/deploy.sh [--network testnet|mainnet] [--watcher <address>]... [--no-gating] [--yes] [--resume]
 #        NETWORK=mainnet ./scripts/deploy.sh --watcher G...
 # Gating (the default) needs at least one --watcher: set_watcher_registry
 # rejects a registry with no watchers. Mainnet prompts unless --yes is given.
+# Progress is saved to .deploy-state/<network>.env after each contract deploy
+# and watcher registration. If a run fails partway, rerun with --resume to reuse
+# the saved contract IDs and skip completed steps. Without --resume, a run is
+# refused while an unfinished state file exists, so contracts are not
+# deployed twice. Delete the state file to abandon it and start over.
 set -euo pipefail
 
 # shellcheck source=scripts/lib/common.sh
@@ -18,6 +23,27 @@ if [ "$NO_GATING" != true ] && [ ${#WATCHERS[@]} -eq 0 ]; then
 fi
 
 IDENTITY="${STELLAR_IDENTITY:-deployer}"
+STATE_FILE=".deploy-state/$NETWORK.env"
+
+if [[ -f "$STATE_FILE" && "$RESUME" != true ]] && ! grep -qx 'STATE_COMPLETE=true' "$STATE_FILE"; then
+  echo "Error: an unfinished $NETWORK deployment is recorded in $STATE_FILE" >&2
+  echo "       Rerun with --resume to continue it, or delete the file to abandon it and deploy fresh." >&2
+  exit 1
+fi
+
+# Writes progress so a failed run can be continued with --resume.
+save_state() {
+  mkdir -p "$(dirname "$STATE_FILE")"
+  {
+    printf 'STATE_ADMIN_ADDRESS=%q\n' "$ADMIN_ADDRESS"
+    printf 'ALERT_ID=%q\n' "$ALERT_ID"
+    printf 'WATCHER_ID=%q\n' "$WATCHER_ID"
+    printf 'REGISTERED_WATCHERS=%q\n' "$REGISTERED_WATCHERS"
+    printf 'GATING_DONE=%q\n' "$GATING_DONE"
+    printf 'STATE_COMPLETE=%q\n' "$STATE_COMPLETE"
+  } > "$STATE_FILE.tmp"
+  mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
 
 echo "==> Network: $NETWORK"
 confirm_mainnet "Deploying AlertRegistry and WatcherRegistry" "Identity: $IDENTITY"
@@ -43,30 +69,63 @@ WATCHER_WASM="$(wasm_path watcher-registry)"
 
 ADMIN_ADDRESS=$(stellar keys address "$IDENTITY")
 
-echo "==> Deploying Alert Registry..."
-ALERT_ID=$(stellar contract deploy \
-  --wasm "$ALERT_WASM" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  --rpc-url "$RPC_URL" \
-  --network-passphrase "$NETWORK_PASSPHRASE" \
-  -- --admin "$ADMIN_ADDRESS")
-echo "Alert Registry deployed: $ALERT_ID"
+ALERT_ID=""
+WATCHER_ID=""
+REGISTERED_WATCHERS=""
+GATING_DONE=false
+STATE_COMPLETE=false
 
-echo "==> Deploying Watcher Registry..."
-WATCHER_ID=$(stellar contract deploy \
-  --wasm "$WATCHER_WASM" \
-  --source "$IDENTITY" \
-  --network "$NETWORK" \
-  --rpc-url "$RPC_URL" \
-  --network-passphrase "$NETWORK_PASSPHRASE" \
-  -- --admin "$ADMIN_ADDRESS")
-echo "Watcher Registry deployed: $WATCHER_ID"
+if [[ "$RESUME" == true && -f "$STATE_FILE" ]]; then
+  source "$STATE_FILE"
+  if [[ "$STATE_ADMIN_ADDRESS" != "$ADMIN_ADDRESS" ]]; then
+    echo "Error: $STATE_FILE was written by admin $STATE_ADMIN_ADDRESS, but identity $IDENTITY is $ADMIN_ADDRESS" >&2
+    exit 1
+  fi
+  echo "==> Resuming $NETWORK deployment from $STATE_FILE"
+  [[ -n "$ALERT_ID" ]] && echo "    Alert Registry:   $ALERT_ID (saved)"
+  [[ -n "$WATCHER_ID" ]] && echo "    Watcher Registry: $WATCHER_ID (saved)"
+elif [[ "$RESUME" == true ]]; then
+  echo "==> No saved deployment state found; deploying fresh."
+fi
+
+if [[ -n "$ALERT_ID" ]]; then
+  echo "==> Skipping Alert Registry deploy (already deployed: $ALERT_ID)"
+else
+  echo "==> Deploying Alert Registry..."
+  ALERT_ID=$(stellar contract deploy \
+    --wasm "$ALERT_WASM" \
+    --source "$IDENTITY" \
+    --network "$NETWORK" \
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$NETWORK_PASSPHRASE" \
+    -- --admin "$ADMIN_ADDRESS")
+  echo "Alert Registry deployed: $ALERT_ID"
+  save_state
+fi
+
+if [[ -n "$WATCHER_ID" ]]; then
+  echo "==> Skipping Watcher Registry deploy (already deployed: $WATCHER_ID)"
+else
+  echo "==> Deploying Watcher Registry..."
+  WATCHER_ID=$(stellar contract deploy \
+    --wasm "$WATCHER_WASM" \
+    --source "$IDENTITY" \
+    --network "$NETWORK" \
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$NETWORK_PASSPHRASE" \
+    -- --admin "$ADMIN_ADDRESS")
+  echo "Watcher Registry deployed: $WATCHER_ID"
+  save_state
+fi
 
 if [ "$NO_GATING" = true ]; then
   echo "==> Skipping WatcherRegistry gating (--no-gating specified)."
 else
   for WATCHER in "${WATCHERS[@]}"; do
+    if [[ " $REGISTERED_WATCHERS " == *" $WATCHER "* ]]; then
+      echo "==> Watcher $WATCHER already registered, skipping."
+      continue
+    fi
     echo "==> Registering watcher $WATCHER..."
     stellar contract invoke \
       --id "$WATCHER_ID" \
@@ -77,18 +136,26 @@ else
       -- register_watcher \
       --admin "$ADMIN_ADDRESS" \
       --watcher "$WATCHER"
+    REGISTERED_WATCHERS="${REGISTERED_WATCHERS:+$REGISTERED_WATCHERS }$WATCHER"
+    save_state
   done
 
-  echo "==> Configuring Watcher Registry gating on Alert Registry..."
-  stellar contract invoke \
-    --id "$ALERT_ID" \
-    --source "$IDENTITY" \
-    --network "$NETWORK" \
-    --rpc-url "$RPC_URL" \
-    --network-passphrase "$NETWORK_PASSPHRASE" \
-    -- set_watcher_registry \
-    --admin "$ADMIN_ADDRESS" \
-    --watcher_registry "$WATCHER_ID"
+  if [[ "$GATING_DONE" == true ]]; then
+    echo "==> Watcher Registry gating already configured, skipping."
+  else
+    echo "==> Configuring Watcher Registry gating on Alert Registry..."
+    stellar contract invoke \
+      --id "$ALERT_ID" \
+      --source "$IDENTITY" \
+      --network "$NETWORK" \
+      --rpc-url "$RPC_URL" \
+      --network-passphrase "$NETWORK_PASSPHRASE" \
+      -- set_watcher_registry \
+      --admin "$ADMIN_ADDRESS" \
+      --watcher_registry "$WATCHER_ID"
+    GATING_DONE=true
+    save_state
+  fi
 fi
 
 ALERT_HASH=$(sha256sum "$ALERT_WASM" | awk '{print $1}')
@@ -147,6 +214,9 @@ else
   fi
   echo "    Gated WatcherRegistry: $ALERT_WATCHREG"
 fi
+
+STATE_COMPLETE=true
+save_state
 
 echo ""
 echo "==> Update DEPLOYMENTS.md with the addresses and hashes above."
