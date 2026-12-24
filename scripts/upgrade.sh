@@ -177,16 +177,25 @@ confirm_mainnet "Contract: $CONTRACT ($CONTRACT_ID)" "Current WASM Hash: $CURREN
 # For watcher-registry, check if timelock is enabled if --propose is not explicitly set
 if [ "$PROPOSE" = false ] && [ "$CONTRACT" = "watcher-registry" ]; then
   echo "==> Checking timelock delay for watcher-registry..."
+  # Do not fall back to 0 on failure: an unreadable delay could hide a timelock
+  # and the direct upgrade would then revert. Surface the CLI/RPC error and stop.
   DELAY=$(stellar contract invoke \
     --id "$CONTRACT_ID" \
     --source "$IDENTITY" \
     --network "$NETWORK" \
     --rpc-url "$RPC_URL" \
     --network-passphrase "$NETWORK_PASSPHRASE" \
-    -- get_timelock_delay 2>/dev/null || echo "0")
+    -- get_timelock_delay) || {
+    echo "Error: failed to read timelock delay for $CONTRACT_ID; aborting." >&2
+    exit 1
+  }
   # Strip any quotes or whitespace
   DELAY=$(echo "$DELAY" | tr -d '"[:space:]')
-  if [[ "$DELAY" =~ ^[0-9]+$ ]] && [ "$DELAY" -gt 0 ]; then
+  if ! [[ "$DELAY" =~ ^[0-9]+$ ]]; then
+    echo "Error: unexpected timelock delay response for $CONTRACT_ID: '$DELAY'" >&2
+    exit 1
+  fi
+  if [ "$DELAY" -gt 0 ]; then
     echo "Notice: Contract $CONTRACT_ID has a configured timelock delay of $DELAY ledgers."
     echo "Direct upgrade will revert with TimelockRequired. Switching to --propose mode."
     PROPOSE=true
