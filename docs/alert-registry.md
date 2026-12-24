@@ -267,7 +267,9 @@ Returns the current admin address.
 
 ### `set_guardian` / `get_guardian`
 
-`set_guardian(admin, guardian)` designates an optional **pause-only guardian** — an on-call operator or monitoring bot that can trip the circuit-breaker without holding the full admin key (which can also upgrade the contract and change limits). The guardian may call `pause` but can never call `unpause`. Admin only.
+`set_guardian(admin, guardian)` designates (or clears, with `None`) an optional **pause-only guardian** — an on-call operator or monitoring bot that can trip the circuit-breaker without holding the full admin key (which can also upgrade the contract and change limits). The guardian may call `pause` but can never call `unpause`. Admin only.
+
+Breaking change (#761): `guardian` previously was a required `Address`, with a separate `clear_guardian(admin)` to remove it. Both are now unified into this one function, matching `WatcherRegistry::set_guardian`'s existing `Option<Address>` shape. `clear_guardian` is kept as a deprecated alias for `set_guardian(admin, None)` — see below.
 
 **Requires auth:** `admin`
 
@@ -276,13 +278,13 @@ Returns the current admin address.
 | Name | Type | Description |
 |---|---|---|
 | `admin` | `Address` | Current admin address |
-| `guardian` | `Address` | Address to designate as the pause-only guardian |
+| `guardian` | `Option<Address>` | Address to designate as the pause-only guardian, or `None` to clear it |
 
-**Returns:** nothing
+**Returns:** `Result<(), ContractError>`
 
-**Errors:** `NotInitialized` if the contract has not been initialized; `Unauthorized` if caller is not the admin; `Paused` while the contract is paused.
+**Errors:** `NotInitialized` if the contract has not been initialized; `Unauthorized` if caller is not the admin; `Paused` if `guardian` is `Some` while the contract is paused (clearing, `None`, is allowed even while paused — see `clear_guardian` below).
 
-**Events:** Emits `(Symbol("alert"), Symbol("guardian"))` with data `(admin: Address, guardian: Address)`.
+**Events:** Emits `(Symbol("admin"), Symbol("guardian"))` with data `(admin: Address, guardian: Option<Address>)`.
 
 `get_guardian() -> Option<Address>` returns the configured guardian, or `None` if none has been set.
 
@@ -1157,9 +1159,11 @@ Step 1 of the two-step admin handover. Stores a pending transfer to `new_admin`,
 
 ### `clear_guardian`
 
+**Deprecated (#761):** use [`set_guardian`](#set_guardian--get_guardian)`(admin, None)` instead. Kept as a thin forwarding alias so existing callers are not broken immediately.
+
 Removes the pause-only guardian set by [`set_guardian`](#set_guardian--get_guardian). After this call, [`get_guardian`](#set_guardian--get_guardian) returns `None`.
 
-Unlike most admin setters, this does not check the paused state, so it can be called during an incident.
+Unlike most admin setters, this does not check the paused state, so it can be called during an incident — `set_guardian` preserves this: clearing (`None`) is exempt from the paused check, only setting (`Some`) is blocked.
 
 **Requires auth:** `admin`
 

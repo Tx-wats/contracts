@@ -833,7 +833,9 @@ fn test_guardian_pause_gated_reads_still_work() {
     let (owner, target, id) = register_gated_alert(&fixture);
     let guardian = Address::generate(&fixture.env);
 
-    fixture.alert_client.set_guardian(&fixture.admin, &guardian);
+    fixture
+        .alert_client
+        .set_guardian(&fixture.admin, &Some(guardian.clone()));
     fixture.alert_client.pause(&guardian);
     assert!(fixture.alert_client.is_paused());
 

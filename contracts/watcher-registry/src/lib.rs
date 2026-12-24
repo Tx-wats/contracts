@@ -90,9 +90,6 @@ pub enum ContractError {
     /// than truncating it) keeps the returned `Vec<bool>` aligned with the
     /// input so callers can zip the two safely.
     BatchTooLarge = 18,
-    /// Returned by [`WatcherRegistry::get_guardian`] when no guardian has
-    /// been configured via [`WatcherRegistry::set_guardian`].
-    GuardianNotSet = 18,
     /// Returned by `set_watcher_scope` when the proposed scope contains an
     /// entry that can never be a valid target: the registry's own address or
     /// the watcher itself.
@@ -106,6 +103,15 @@ pub enum ContractError {
     OperatorTooLong = 19,
     /// Returned by `set_watcher_scope` when `scope` exceeds [`MAX_SCOPE_LEN`].
     ScopeTooLong = 20,
+    /// Returned by [`WatcherRegistry::execute_admin_action`] when the
+    /// two-person execution rule is enabled and `caller` is the same admin
+    /// who proposed the queued action.
+    SameProposerExecutor = 21,
+    /// Returned by [`WatcherRegistry::propose_admin_action`] when queuing
+    /// [`AdminAction::SetRequireDifferentExecutor`]`(true)` while fewer than
+    /// two admins exist — enabling it with a single admin would permanently
+    /// block that admin from ever executing anything they themselves propose.
+    RequiresSecondAdmin = 22,
 }
 
 // ── TTL constants ────────────────────────────────────────────────────────────
@@ -212,6 +218,12 @@ pub enum DataKey {
     /// [`CURRENT_SCHEMA_VERSION`]). Written by `__constructor`/`initialize`
     /// and advanced by [`WatcherRegistry::migrate`].
     SchemaVersion,
+    /// Stores the `bool` two-person execution rule flag. Absent or `false`
+    /// means disabled: any admin may execute an action they themselves
+    /// proposed. Changeable only through the timelock via
+    /// [`AdminAction::SetRequireDifferentExecutor`] — see
+    /// [`WatcherRegistry::get_require_different_executor`].
+    RequireDifferentExecutor,
 }
 
 /// Optional off-chain-identifying metadata for a registered watcher.
@@ -272,6 +284,16 @@ pub enum AdminAction {
     SetTimelockDelay(u32),
     /// Replace the contract's WASM with the given hash.
     Upgrade(BytesN<32>),
+    /// Enable or disable the two-person execution rule: while enabled,
+    /// [`WatcherRegistry::execute_admin_action`] rejects a caller who is the
+    /// same admin that proposed the queued action with
+    /// [`ContractError::SameProposerExecutor`]. [`WatcherRegistry::propose_admin_action`]
+    /// rejects enabling this with [`ContractError::RequiresSecondAdmin`]
+    /// while fewer than two admins exist; disabling it is always allowed,
+    /// including by the same admin who proposed the disable — `(false)` is
+    /// exempt from the same-proposer check at execute time, so a sole
+    /// remaining admin can always escape a stuck two-person requirement.
+    SetRequireDifferentExecutor(bool),
 }
 
 /// A queued [`AdminAction`] and the ledger at which it becomes executable.
@@ -1367,14 +1389,13 @@ impl WatcherRegistry {
         Ok(())
     }
 
-    /// Get the configured guardian address, if any.
-    /// # Errors
-    /// Returns [`ContractError::GuardianNotSet`] if no guardian has been configured.
-    pub fn get_guardian(env: Env) -> Result<Address, ContractError> {
-        env.storage()
-            .instance()
-            .get(&DataKey::Guardian)
-            .ok_or(ContractError::GuardianNotSet)
+    /// Get the configured guardian address, or `None` if none has been set.
+    ///
+    /// Breaking change: this previously returned
+    /// `Result<Address, ContractError>`, erroring with the now-removed
+    /// `GuardianNotSet` when absent. See `CHANGELOG.md`.
+    pub fn get_guardian(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Guardian)
     }
 
     /// Resume normal operation after a [`WatcherRegistry::pause`].
@@ -1588,6 +1609,13 @@ impl WatcherRegistry {
         env.storage().instance().get(&DataKey::PendingAction)
     }
 
+    /// Get whether the two-person execution rule is currently enabled.
+    /// See [`AdminAction::SetRequireDifferentExecutor`].
+    #[must_use]
+    pub fn get_require_different_executor(env: Env) -> bool {
+        Self::require_different_executor(&env)
+    }
+
     /// Queue a sensitive admin action for later execution.
     ///
     /// Only one action may be queued at a time; cancel the current one first.
@@ -1604,6 +1632,9 @@ impl WatcherRegistry {
     /// Returns [`ContractError::MaxAdminsReached`] if `action` is [`AdminAction::AddAdmin`] and the admin set is full.
     /// Returns [`ContractError::DelayTooLarge`] if `action` is [`AdminAction::SetTimelockDelay`] above [`MAX_TIMELOCK_DELAY`].
     /// Lowering the delay is allowed here: it is itself a timelocked change.
+    /// Returns [`ContractError::RequiresSecondAdmin`] if `action` is
+    /// [`AdminAction::SetRequireDifferentExecutor`]`(true)` while fewer than
+    /// two admins exist.
     ///
     /// Note: [`AdminAction::Upgrade`] is not pre-validated here — whether a
     /// WASM hash is installed is a host-level check that
@@ -1639,6 +1670,17 @@ impl WatcherRegistry {
                 // protection, so lowering it must go through propose/execute.
                 if *delay > MAX_TIMELOCK_DELAY {
                     return Err(ContractError::DelayTooLarge);
+                }
+            }
+            AdminAction::SetRequireDifferentExecutor(enable) => {
+                // Disabling is always allowed. Enabling it with only one
+                // admin would brick execution entirely: that admin could
+                // propose anything but could never satisfy "a different
+                // admin must execute it." Mirrors the `LastAdmin` guard on
+                // `remove_admin` — don't let a config lock the contract out
+                // of its own governance flow.
+                if *enable && Self::load_admins(&env).len() < 2 {
+                    return Err(ContractError::RequiresSecondAdmin);
                 }
             }
             AdminAction::TransferAdmin(_) | AdminAction::Upgrade(_) => {}
@@ -1703,9 +1745,12 @@ impl WatcherRegistry {
 
     /// Execute the queued admin action once its delay has elapsed.
     ///
-    /// Any admin may execute — the delay, not the executor, is the protection:
-    /// it gives the other admins a window in which to spot and cancel an
-    /// action queued by a compromised key.
+    /// Any admin may execute — the delay, not the executor, is the default
+    /// protection: it gives the other admins a window in which to spot and
+    /// cancel an action queued by a compromised key. If the two-person
+    /// execution rule is enabled (see
+    /// [`AdminAction::SetRequireDifferentExecutor`]), `caller` must also be a
+    /// different admin than the one who proposed the action.
     ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `caller`, who must be an
@@ -1716,6 +1761,19 @@ impl WatcherRegistry {
     /// Returns [`ContractError::NoPendingAction`] if no action is queued.
     /// Returns [`ContractError::TimelockNotExpired`] if the delay has not yet elapsed.
     /// Returns [`ContractError::MaxAdminsReached`] if the queued action would exceed [`MAX_ADMINS`].
+    /// Returns [`ContractError::SameProposerExecutor`] if the two-person
+    /// execution rule is enabled and `caller` proposed the queued action —
+    /// except when that action is itself
+    /// [`AdminAction::SetRequireDifferentExecutor`]`(false)`, which is always
+    /// exempt so a sole remaining admin can disable the rule they themselves
+    /// queued. The action remains queued (not consumed) when this is
+    /// returned, so a different admin may still execute it.
+    /// # Events
+    /// Emits `("admin", "execute")` with data
+    /// `(executor: Address, proposer: Address, action: AdminAction)` —
+    /// naming both the executor and the original proposer so auditors do not
+    /// need to separately correlate this event with the earlier
+    /// `("admin", "queue")` proposal to know who queued it.
     /// # Panics
     /// Panics if the contract's stored state is malformed or missing.
     pub fn execute_admin_action(env: Env, caller: Address) -> Result<(), ContractError> {
@@ -1732,9 +1790,26 @@ impl WatcherRegistry {
             return Err(ContractError::TimelockNotExpired);
         }
 
+        // Disabling the rule itself is always exempt from this check: once
+        // enabled, the admin set can shrink back to one, and that sole admin
+        // must still be able to execute a `SetRequireDifferentExecutor(false)`
+        // they proposed themselves, or the contract would be permanently
+        // stuck requiring a second admin that no longer exists.
+        let is_disabling_the_rule =
+            matches!(pending.action, AdminAction::SetRequireDifferentExecutor(false));
+        if Self::require_different_executor(&env)
+            && caller == pending.proposer
+            && !is_disabling_the_rule
+        {
+            return Err(ContractError::SameProposerExecutor);
+        }
+
         // Clear the queue before running the action so a failed action cannot
         // be replayed and a successful one cannot be executed twice.
         env.storage().instance().remove(&DataKey::PendingAction);
+
+        let proposer = pending.proposer;
+        let action_for_event = pending.action.clone();
 
         match pending.action {
             AdminAction::AddAdmin(new_admin) => Self::do_add_admin(&env, &caller, new_admin)?,
@@ -1755,11 +1830,14 @@ impl WatcherRegistry {
                     (caller.clone(), new_wasm_hash),
                 );
             }
+            AdminAction::SetRequireDifferentExecutor(enable) => {
+                Self::do_set_require_different_executor(&env, &caller, enable);
+            }
         }
 
         env.events().publish(
             (symbol_short!("admin"), symbol_short!("execute")),
-            (caller,),
+            (caller, proposer, action_for_event),
         );
 
         Ok(())
@@ -1773,6 +1851,25 @@ impl WatcherRegistry {
             .instance()
             .get(&DataKey::TimelockDelay)
             .unwrap_or(0u32)
+    }
+
+    /// Read the two-person execution rule flag, defaulting to `false` (disabled).
+    fn require_different_executor(env: &Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::RequireDifferentExecutor)
+            .unwrap_or(false)
+    }
+
+    /// Set the two-person execution rule flag and emit `("admin", "req2sign")`.
+    fn do_set_require_different_executor(env: &Env, caller: &Address, enable: bool) {
+        env.storage()
+            .instance()
+            .set(&DataKey::RequireDifferentExecutor, &enable);
+        env.events().publish(
+            (symbol_short!("admin"), symbol_short!("req2sign")),
+            (caller.clone(), enable),
+        );
     }
 
     /// Return `Err(TimelockRequired)` when a delay is configured, so sensitive
@@ -2178,12 +2275,15 @@ mod tests {
 
         client.propose_admin_action(&admin, &AdminAction::SetTimelockDelay(0));
         client.execute_admin_action(&admin);
-        let executed: (Address,) = assert_last_event_data(
+        let executed: (Address, Address, AdminAction) = assert_last_event_data(
             &env,
             soroban_sdk::symbol_short!("admin"),
             soroban_sdk::symbol_short!("execute"),
         );
-        assert_eq!(executed, (admin,));
+        assert_eq!(
+            executed,
+            (admin.clone(), admin, AdminAction::SetTimelockDelay(0))
+        );
     }
 
     // 4. Unauthorized register rejected
@@ -4028,6 +4128,109 @@ mod tests {
         assert_eq!(client.try_add_admin(&admin, &new_admin).unwrap(), Ok(()));
     }
 
+    // #763 — the two-person execution rule.
+
+    // 42b1. Disabled by default, and can be enabled with two admins.
+    #[test]
+    fn test_require_different_executor_disabled_by_default() {
+        let (_env, _admin, client) = setup();
+        assert!(!client.get_require_different_executor());
+    }
+
+    // 42b2. Enabling with only one admin is rejected.
+    #[test]
+    fn test_enable_require_different_executor_rejects_single_admin() {
+        let (env, admin, client) = setup();
+        client.set_timelock_delay(&admin, &TEST_DELAY);
+        assert_eq!(
+            client
+                .try_propose_admin_action(&admin, &AdminAction::SetRequireDifferentExecutor(true))
+                .unwrap_err()
+                .unwrap(),
+            ContractError::RequiresSecondAdmin
+        );
+    }
+
+    // 42b3. Enabling with two admins succeeds, and the proposer cannot also
+    // be the one who executes it.
+    #[test]
+    fn test_enable_require_different_executor_same_admin_execute_rejected() {
+        let (env, admin, client) = setup();
+        let second = Address::generate(&env);
+        client.add_admin(&admin, &second);
+        client.set_timelock_delay(&admin, &TEST_DELAY);
+
+        client.propose_admin_action(&admin, &AdminAction::SetRequireDifferentExecutor(true));
+        advance_ledgers(&env, TEST_DELAY);
+        client.execute_admin_action(&admin);
+        assert!(client.get_require_different_executor());
+
+        // Now that the rule is active, a same-admin propose+execute of a
+        // different action must be rejected.
+        let third = Address::generate(&env);
+        client.propose_admin_action(&admin, &AdminAction::AddAdmin(third.clone()));
+        advance_ledgers(&env, TEST_DELAY);
+        assert_eq!(
+            client
+                .try_execute_admin_action(&admin)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::SameProposerExecutor
+        );
+        // The action is still queued — a different admin can execute it.
+        assert!(client.get_pending_action().is_some());
+        client.execute_admin_action(&second);
+        assert!(client.is_admin(&third));
+    }
+
+    // 42b4. Disabling the rule is always allowed, even with one admin.
+    #[test]
+    fn test_disable_require_different_executor_allowed_with_single_admin() {
+        let (env, admin, client) = setup();
+        let second = Address::generate(&env);
+        client.add_admin(&admin, &second);
+        client.set_timelock_delay(&admin, &TEST_DELAY);
+
+        client.propose_admin_action(&admin, &AdminAction::SetRequireDifferentExecutor(true));
+        advance_ledgers(&env, TEST_DELAY);
+        client.execute_admin_action(&second);
+        assert!(client.get_require_different_executor());
+
+        // A single admin may still queue and execute disabling it: the
+        // same-proposer check only applies while the rule is enabled at
+        // execute time, and disabling is exempt from the two-admin
+        // propose-time check.
+        client.remove_admin(&admin, &second);
+        client.propose_admin_action(&admin, &AdminAction::SetRequireDifferentExecutor(false));
+        advance_ledgers(&env, TEST_DELAY);
+        client.execute_admin_action(&admin);
+        assert!(!client.get_require_different_executor());
+    }
+
+    // 42b5. #762 — admin.execute names both the executor and the original proposer.
+    #[test]
+    fn test_execute_admin_action_event_includes_proposer_and_action() {
+        let (env, admin, client) = setup();
+        let second = Address::generate(&env);
+        client.add_admin(&admin, &second);
+        client.set_timelock_delay(&admin, &TEST_DELAY);
+
+        let third = Address::generate(&env);
+        client.propose_admin_action(&admin, &AdminAction::AddAdmin(third.clone()));
+        advance_ledgers(&env, TEST_DELAY);
+        client.execute_admin_action(&second);
+
+        let (executor, proposer, action): (Address, Address, AdminAction) =
+            assert_last_event_data(
+                &env,
+                soroban_sdk::symbol_short!("admin"),
+                soroban_sdk::symbol_short!("execute"),
+            );
+        assert_eq!(executor, second);
+        assert_eq!(proposer, admin);
+        assert_eq!(action, AdminAction::AddAdmin(third));
+    }
+
     // 42c. #594 — re-registering a removed watcher starts unscoped and
     // without metadata.
     #[test]
@@ -4104,13 +4307,10 @@ mod tests {
         let (env, admin, client) = setup();
         let guardian = Address::generate(&env);
 
-        assert_eq!(
-            client.try_get_guardian().unwrap_err().unwrap(),
-            ContractError::GuardianNotSet
-        );
+        assert_eq!(client.get_guardian(), None);
 
         client.set_guardian(&admin, &Some(guardian.clone()));
-        assert_eq!(client.get_guardian(), guardian);
+        assert_eq!(client.get_guardian(), Some(guardian.clone()));
 
         client.pause(&guardian);
         assert!(client.is_paused());
@@ -4148,10 +4348,7 @@ mod tests {
 
         client.set_guardian(&admin, &Some(guardian.clone()));
         client.set_guardian(&admin, &None);
-        assert_eq!(
-            client.try_get_guardian().unwrap_err().unwrap(),
-            ContractError::GuardianNotSet
-        );
+        assert_eq!(client.get_guardian(), None);
         assert_eq!(
             client.try_pause(&guardian).unwrap_err().unwrap(),
             ContractError::Unauthorized

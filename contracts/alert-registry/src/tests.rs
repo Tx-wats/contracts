@@ -606,7 +606,7 @@ fn test_set_guardian_by_admin_emits_event() {
     let (env, admin, client) = setup();
     let guardian = Address::generate(&env);
 
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     let event = env
         .events()
@@ -632,7 +632,7 @@ fn test_set_guardian_non_admin_rejected() {
 
     assert_eq!(
         client
-            .try_set_guardian(&attacker, &guardian)
+            .try_set_guardian(&attacker, &Some(guardian.clone()))
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -645,7 +645,7 @@ fn test_get_guardian_returns_stored_address() {
     let (env, admin, client) = setup();
     let guardian = Address::generate(&env);
 
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
     assert_eq!(client.get_guardian(), Some(guardian));
 }
 
@@ -654,7 +654,7 @@ fn test_get_guardian_returns_stored_address() {
 fn test_guardian_can_pause() {
     let (env, admin, client) = setup();
     let guardian = Address::generate(&env);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     client.pause(&guardian);
     assert!(client.is_paused());
@@ -665,7 +665,7 @@ fn test_guardian_can_pause() {
 fn test_guardian_cannot_unpause() {
     let (env, admin, client) = setup();
     let guardian = Address::generate(&env);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     client.pause(&guardian);
     assert_eq!(
@@ -680,7 +680,7 @@ fn test_guardian_cannot_unpause() {
 fn test_admin_can_still_pause_and_unpause_with_guardian() {
     let (env, admin, client) = setup();
     let guardian = Address::generate(&env);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     client.pause(&admin);
     assert!(client.is_paused());
@@ -695,8 +695,8 @@ fn test_guardian_rotation_replaces_previous() {
     let old_guardian = Address::generate(&env);
     let new_guardian = Address::generate(&env);
 
-    client.set_guardian(&admin, &old_guardian);
-    client.set_guardian(&admin, &new_guardian);
+    client.set_guardian(&admin, &Some(old_guardian.clone()));
+    client.set_guardian(&admin, &Some(new_guardian.clone()));
 
     assert_eq!(client.get_guardian(), Some(new_guardian));
 
@@ -4737,7 +4737,7 @@ fn test_transfer_admin_clears_guardian() {
     let guardian = Address::generate(&env);
 
     // Set up a guardian
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
     assert_eq!(client.get_guardian(), Some(guardian));
 
     // Transfer admin - should clear the guardian
@@ -4776,7 +4776,7 @@ fn test_accept_admin_transfer_clears_guardian() {
     let guardian = Address::generate(&env);
 
     // Set up a guardian
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
     assert_eq!(client.get_guardian(), Some(guardian));
 
     // Propose and accept admin transfer
@@ -4868,7 +4868,7 @@ fn test_former_guardian_cannot_pause_after_transfer_admin() {
     let new_admin = Address::generate(&env);
     let guardian = Address::generate(&env);
 
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
     client.transfer_admin(&admin, &new_admin);
 
     // Former guardian should no longer be able to pause
@@ -4885,7 +4885,7 @@ fn test_former_guardian_cannot_pause_after_accept_admin_transfer() {
     let new_admin = Address::generate(&env);
     let guardian = Address::generate(&env);
 
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
     client.propose_admin_transfer(&admin, &new_admin);
     client.accept_admin_transfer(&new_admin);
 
@@ -6372,7 +6372,7 @@ fn test_set_and_get_guardian() {
     let guardian = Address::generate(&env);
     client.initialize(&admin);
 
-    assert_eq!(client.try_set_guardian(&admin, &guardian).unwrap(), Ok(()));
+    assert_eq!(client.try_set_guardian(&admin, &Some(guardian.clone())).unwrap(), Ok(()));
     assert_eq!(client.get_guardian(), Some(guardian));
 }
 
@@ -6388,7 +6388,7 @@ fn test_set_guardian_non_admin_rejected() {
 
     assert_eq!(
         client
-            .try_set_guardian(&attacker, &guardian)
+            .try_set_guardian(&attacker, &Some(guardian.clone()))
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -6407,7 +6407,7 @@ fn test_set_guardian_requires_auth() {
     env.mock_all_auths();
     client.initialize(&admin);
     env.set_auths(&[]);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 }
 
 // G-5. clear_guardian removes the guardian; subsequent get_guardian is None.
@@ -6419,7 +6419,7 @@ fn test_clear_guardian_removes_guardian() {
     let guardian = Address::generate(&env);
     client.initialize(&admin);
 
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
     assert!(client.get_guardian().is_some());
 
     assert_eq!(client.try_clear_guardian(&admin).unwrap(), Ok(()));
@@ -6458,7 +6458,7 @@ fn test_guardian_can_pause() {
     let admin = Address::generate(&env);
     let guardian = Address::generate(&env);
     client.initialize(&admin);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     assert!(!client.is_paused());
     assert_eq!(client.try_pause(&guardian).unwrap(), Ok(()));
@@ -6473,7 +6473,7 @@ fn test_guardian_cannot_unpause() {
     let admin = Address::generate(&env);
     let guardian = Address::generate(&env);
     client.initialize(&admin);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     client.pause(&guardian);
     assert!(client.is_paused());
@@ -6522,7 +6522,7 @@ fn test_cleared_guardian_cannot_pause() {
     let admin = Address::generate(&env);
     let guardian = Address::generate(&env);
     client.initialize(&admin);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     // Guardian can pause before being cleared.
     assert_eq!(client.try_pause(&guardian).unwrap(), Ok(()));
@@ -6548,7 +6548,7 @@ fn test_set_guardian_emits_event() {
     let guardian = Address::generate(&env);
     client.initialize(&admin);
 
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     let events = env.events().all();
     let guardian_event = events
@@ -6693,7 +6693,7 @@ fn test_clear_guardian_emits_event() {
     let admin = Address::generate(&env);
     let guardian = Address::generate(&env);
     client.initialize(&admin);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     client.clear_guardian(&admin);
 
@@ -6738,7 +6738,7 @@ fn test_guardian_pause_emits_event() {
     let admin = Address::generate(&env);
     let guardian = Address::generate(&env);
     client.initialize(&admin);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     client.pause(&guardian);
 
@@ -6772,7 +6772,7 @@ fn test_get_configuration_includes_guardian() {
     let cfg_before = client.get_configuration().unwrap();
     assert!(cfg_before.guardian.is_none());
 
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
     let cfg_after = client.get_configuration().unwrap();
     assert_eq!(cfg_after.guardian, Some(guardian.clone()));
 
@@ -6791,7 +6791,7 @@ fn test_guardian_pause_blocks_mutations() {
     let owner = Address::generate(&env);
     let target = Address::generate(&env);
     client.initialize(&admin);
-    client.set_guardian(&admin, &guardian);
+    client.set_guardian(&admin, &Some(guardian.clone()));
 
     client.pause(&guardian);
     assert!(client.is_paused());

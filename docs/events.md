@@ -988,9 +988,33 @@ emitted alongside it.
 |---|---|
 | Topic 0 | `Symbol("admin")` |
 | Topic 1 | `Symbol("execute")` |
-| Data | `(caller: Address,)` |
+| Data | `(executor: Address, proposer: Address, action: AdminAction)` |
+
+`proposer` is the admin who originally called `propose_admin_action`, and
+`action` is the executed `AdminAction` — both read from the queued
+`PendingAction` before it runs. (#762) An auditor no longer needs to
+separately correlate this event with the earlier `("admin", "queue")`
+proposal to find out who queued it.
 
 **Status:** ✅ implemented (`execute_admin_action`)
+
+---
+
+### `admin.req2sign`
+
+Emitted when the two-person execution rule is toggled through the timelock
+via `AdminAction::SetRequireDifferentExecutor`. While enabled,
+`execute_admin_action` requires its caller to be a different admin than the
+one who proposed the queued action.
+
+| Field | Value |
+|---|---|
+| Topic 0 | `Symbol("admin")` |
+| Topic 1 | `Symbol("req2sign")` |
+| Data | `(caller: Address, enabled: bool)` |
+
+**Status:** ✅ implemented (`execute_admin_action`, as part of running a queued
+`AdminAction::SetRequireDifferentExecutor`) (#763)
 
 ---
 

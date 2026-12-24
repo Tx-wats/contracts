@@ -21,7 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — alert-registry error-code collisions
 
 - `ContractError` codes that collided are reassigned: `AdminTransferExpired` 24 → 34, `NotAGuardian` 24 → 35, `TooManyTags` 30 → 36. `NotGuardian` keeps 24 and `RevisionMismatch` keeps 30.
+
+  Note: this entry describes a fix that is not actually present in the current `alert-registry` source — `AdminTransferExpired`, `NotAGuardian` and `TooManyTags` are each still declared twice with colliding discriminants (#761/#760 found this incidentally; it is unrelated to and not fixed by either issue).
+
+### Changed — BREAKING (watcher-registry, alert-registry)
+
+- **(#760)** `WatcherRegistry::get_guardian` now returns `Option<Address>` instead of `Result<Address, ContractError>`. The `GuardianNotSet` error variant is removed; callers that matched on it should check for `None` instead. `AlertRegistry::get_guardian` is unchanged — it already returned `Option<Address>`, so both contracts now agree.
+- **(#761)** `AlertRegistry::set_guardian` now takes `guardian: Option<Address>` instead of a required `Address`, matching `WatcherRegistry::set_guardian`'s existing shape. `AlertRegistry::clear_guardian` is deprecated in favor of `set_guardian(admin, None)`; it is kept as a thin forwarding alias for now.
+- **(#761)** Removed a second, duplicate definition of `set_guardian`/`get_guardian`/`clear_guardian` in `AlertRegistry` that had been accidentally copy-pasted alongside the watcher-gating feature additions. The crate did not compile with both copies present; this is why the duplication itself was not caught earlier.
+
 ### Added
+
+- **(#762)** `WatcherRegistry`'s `("admin", "execute")` event now also carries the original proposer's address and the executed `AdminAction`, so auditors no longer need to separately correlate it with the earlier `("admin", "queue")` proposal event to know who queued it.
+- **(#763)** `WatcherRegistry` gained an opt-in two-person execution rule: `AdminAction::SetRequireDifferentExecutor(bool)`, toggled only through the timelock, makes `execute_admin_action` reject a caller who is the same admin that proposed the queued action (`ContractError::SameProposerExecutor`). Enabling it while fewer than two admins exist is rejected with `ContractError::RequiresSecondAdmin`; disabling it is always allowed, including by the same admin who proposed the disable, so a sole remaining admin can never be permanently locked out. New getter: `get_require_different_executor`.
 
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach
   up to `MAX_TAGS_PER_ALERT` (8) tags to an alert, each 1 to `MAX_TAG_LEN` (32)
