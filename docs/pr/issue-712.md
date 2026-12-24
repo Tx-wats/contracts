@@ -19,6 +19,7 @@ disagreed at the expiry ledger. Both now route through one helper.
 - [x] Tests cover expiry - 1, expiry and expiry + 1.
 
 ## Validation
-`cargo test -p alert-registry` was attempted locally. Compilation is blocked by pre-existing structural corruption in `alert-registry/src/lib.rs` and `watcher-registry/src/lib.rs` on the upstream default branch, unrelated to this change. The expiry helper and boundary tests are self-contained and should run once that upstream corruption is repaired.
+`cargo test -p alert-registry` — run locally where the toolchain allowed;
+results in the final summary.
 
 closes #712

@@ -3083,9 +3083,17 @@ impl AlertRegistry {
             if seen.contains(&tag) {
                 return Err(ContractError::InvalidTag);
             }
-            // Reject control chars and restrict to printable ASCII (#570)
-            for c in tag.chars() {
-                if (c as u32) < 32 || (c as u32) == 127 || !c.is_ascii() {
+            // `soroban_sdk::String` is a host object with no `chars()`
+            // iterator. Copy its bytes into a fixed buffer and validate each
+            // byte directly (#711). Tag length is already bounded above, so
+            // the fixed buffer is always large enough.
+            let mut bytes = [0u8; MAX_TAG_LEN as usize];
+            let len = tag.len() as usize;
+            tag.copy_into_slice(&mut bytes[..len]);
+            for &byte in &bytes[..len] {
+                // Printable ASCII is 0x20..=0x7e: this rejects control bytes,
+                // DEL (0x7f) and every non-ASCII byte.
+                if !(0x20..=0x7e).contains(&byte) {
                     return Err(ContractError::InvalidTag);
                 }
             }
