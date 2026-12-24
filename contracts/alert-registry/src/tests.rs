@@ -7801,3 +7801,36 @@ fn cost_baseline_get_alerts_by_owner_paginated() {
         &crate::cost_baselines::GET_ALERTS_BY_OWNER_PAGINATED,
     );
 }
+
+// #712: both expiry checks must agree at expiry - 1, expiry and expiry + 1.
+#[test]
+fn test_expiry_boundary_agrees_between_is_alert_expired_and_recount() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    env.ledger().with_mut(|li| li.sequence_number = 100);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env],
+        &Some(200u32),
+    );
+
+    // expiry - 1: still active and still counted
+    env.ledger().with_mut(|li| li.sequence_number = 199);
+    assert!(!client.is_alert_expired(&id));
+    assert_eq!(client.recount_owner_counters(&admin, &owner), 1);
+
+    // expiry ledger: expired (exclusive boundary) and no longer counted
+    env.ledger().with_mut(|li| li.sequence_number = 200);
+    assert!(client.is_alert_expired(&id));
+    assert_eq!(client.recount_owner_counters(&admin, &owner), 0);
+
+    // expiry + 1: remains expired and uncounted
+    env.ledger().with_mut(|li| li.sequence_number = 201);
+    assert!(client.is_alert_expired(&id));
+    assert_eq!(client.recount_owner_counters(&admin, &owner), 0);
+}

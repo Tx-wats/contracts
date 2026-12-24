@@ -1565,13 +1565,21 @@ impl AlertRegistry {
             .get(&DataKey::AlertExpiry(config_id))
     }
 
+    /// Single source of truth for the expiry boundary (#712).
+    ///
+    /// The expiry ledger is exclusive: an alert is active at `expiry - 1` and
+    /// expired at `expiry` and later. `None` means the alert never expires.
+    pub(crate) fn alert_expired_at(expiry: Option<u32>, ledger: u32) -> bool {
+        expiry.map_or(false, |until| until <= ledger)
+    }
+
     /// Return `true` if the alert has an expiry that is at or before the
     /// current ledger sequence, i.e. it should be treated as inactive.
     pub fn is_alert_expired(env: Env, config_id: u64) -> bool {
-        match Self::get_alert_expiry(env.clone(), config_id) {
-            Some(until) => until <= env.ledger().sequence(),
-            None => false,
-        }
+        Self::alert_expired_at(
+            Self::get_alert_expiry(env.clone(), config_id),
+            env.ledger().sequence(),
+        )
     }
 
     /// Return `true` if watcher-gating is currently enabled (a `WatcherRegistry`
@@ -4123,11 +4131,12 @@ impl AlertRegistry {
 
         for alert in alerts.iter() {
             if alert.active {
-                if let Some(expiry) = Self::get_alert_expiry(env.clone(), alert.id) {
-                    if current_ledger <= expiry {
-                        actual_active = actual_active.saturating_add(1);
-                    }
-                } else {
+                // Use the same boundary as `is_alert_expired` (#712): the
+                // alert stops being active at its expiry ledger.
+                if !Self::alert_expired_at(
+                    Self::get_alert_expiry(env.clone(), alert.id),
+                    current_ledger,
+                ) {
                     actual_active = actual_active.saturating_add(1);
                 }
             }
