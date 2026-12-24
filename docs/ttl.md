@@ -91,7 +91,8 @@ extends it afterwards: `touch_alert` does not cover it and `bump_alert` cannot
 reach it. `get_min_sync_ledger()` returns `current_ledger - TOMBSTONE_TTL`
 (saturating at 0), the oldest sync cursor guaranteed to see every removal. A
 client whose `since_ledger` cursor is below it may have missed tombstones and
-must do a full resync (discard local state, then sync from `0`).
+must do a full resync (discard local state, then sync from `0`). Sync reads
+return `FullResyncRequired` for such cursors rather than a partial result.
 
 **Bulk deactivation cursor.** `deactivate_all_alerts` stores
 `DeactivationCursor(owner)` with `DEFAULT_TTL` only when a call stops at

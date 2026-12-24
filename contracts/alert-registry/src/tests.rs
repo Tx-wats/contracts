@@ -5,7 +5,7 @@
 use super::*;
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
-    vec, Address, BytesN, Env, FromVal, String, Symbol, Vec,
+    symbol_short, vec, Address, BytesN, Env, FromVal, String, Symbol, Vec,
 };
 
 fn setup() -> (Env, Address, AlertRegistryClient<'static>) {
@@ -359,6 +359,120 @@ fn test_register_alert_event_is_redacted_when_gating_enabled() {
     let (version, emitted_id): (u32, u64) = soroban_sdk::FromVal::from_val(&env, &data);
     assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
     assert_eq!(emitted_id, id);
+}
+
+// #725: in gated mode no alert event may publish an owner address. Each test
+// decodes the payload into the redacted shape; a payload that still carried an
+// `Address` would fail to decode, so these also pin the absence of owners.
+fn gated_alert_event_data(env: &Env, topic: Symbol) -> soroban_sdk::Val {
+    use soroban_sdk::{symbol_short, testutils::Events as _};
+    env.events()
+        .all()
+        .iter()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(env, &topics.get(0).unwrap()) == symbol_short!("alert")
+                && Symbol::from_val(env, &topics.get(1).unwrap()) == topic
+        })
+        .expect("alert event must be emitted")
+        .2
+}
+
+#[test]
+fn test_update_alert_event_omits_owner_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.update_alert(&owner, &id, &vec![&env, str(&env, "rule:mint")], &false);
+
+    let data = gated_alert_event_data(&env, symbol_short!("update"));
+    let (emitted_id, active): (u64, bool) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted_id, id);
+    assert!(!active);
+}
+
+#[test]
+fn test_set_alert_active_event_omits_owner_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.set_alert_active(&owner, &id, &false);
+
+    let data = gated_alert_event_data(&env, symbol_short!("act_set"));
+    let (emitted_id, active): (u64, bool) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted_id, id);
+    assert!(!active);
+}
+
+#[test]
+fn test_accept_alert_transfer_event_omits_owners_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.propose_alert_transfer(&owner, &id, &new_owner);
+    alert_client.accept_alert_transfer(&new_owner, &id);
+
+    let data = gated_alert_event_data(&env, symbol_short!("transfer"));
+    let (version, emitted_id, tags, snooze, expiry): (u32, u64, u32, bool, bool) =
+        soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
+    assert_eq!(emitted_id, id);
+    assert_eq!(tags, 0);
+    assert!(!snooze);
+    assert!(!expiry);
+}
+
+#[test]
+fn test_pruned_event_omits_owner_when_gating_enabled() {
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+    let owner = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &Address::generate(&env),
+        &str(&env, "secret"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    // Expire the record so the prune pass drops its owner-index entry.
+    env.as_contract(&alert_client.address, || {
+        env.storage()
+            .persistent()
+            .remove(&crate::DataKey::Alert(id));
+    });
+    assert_eq!(alert_client.prune_expired_alerts(&owner), 1);
+
+    let data = gated_alert_event_data(&env, symbol_short!("pruned"));
+    let (version, count, ids): (u32, u32, Vec<u64>) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
+    assert_eq!(count, 1);
+    assert_eq!(ids, vec![&env, id]);
 }
 
 #[test]
@@ -7394,6 +7508,110 @@ fn test_snooze_alert_rejects_non_owner() {
 
     let result = client.try_snooze_alert(&other, &id, &200);
     assert_eq!(result, Err(Ok(ContractError::Unauthorized)));
+}
+
+// ── #720: time-driven state changes are observable to sync clients ──────────
+
+/// A snooze ending changes the active state without bumping `updated_ledger`,
+/// so incremental sync never reports it. The with-state sync result must carry
+/// the absolute snooze deadline so a client can evaluate the transition itself.
+#[test]
+fn test_snooze_end_is_evaluable_from_sync_state_without_ledger_bump() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    env.ledger().with_mut(|li| li.sequence_number = 100);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    client.snooze_alert(&owner, &id, &200);
+    // Cursor a client holds after it synced the snooze write at ledger 100.
+    let cursor = 101u32;
+
+    env.ledger().with_mut(|li| li.sequence_number = 150);
+    assert_eq!(client.get_alert_active(&owner, &id), Some(false));
+    let state = client.get_alerts_modified_since_ledger_with_sync_state(&0u32, &0u32, &u32::MAX);
+    assert_eq!(state.len(), 1);
+    let entry = state.get(0).unwrap();
+    assert_eq!(entry.snoozed_until_ledger, Some(200));
+    assert_eq!(entry.expires_at_ledger, None);
+    assert_eq!(entry.config.updated_ledger, 100);
+
+    // Crossing the snooze end at ledger 200: the active state flips...
+    env.ledger().with_mut(|li| li.sequence_number = 200);
+    assert_eq!(client.get_alert_active(&owner, &id), Some(true));
+    assert_eq!(
+        client
+            .get_active_contract_alerts_paged(&owner, &target, &0, &10)
+            .len(),
+        1
+    );
+    // ...but no sync query from the held cursor reports it, since nothing was written.
+    assert!(client
+        .get_alerts_modified_since_ledger(&cursor, &0u32, &u32::MAX)
+        .is_empty());
+    assert!(client
+        .get_alerts_modified_since_ledger_with_sync_state(&cursor, &0u32, &u32::MAX)
+        .is_empty());
+    // The absolute deadline remains available for client-side evaluation.
+    let entry = client
+        .get_alerts_modified_since_ledger_with_sync_state(&0u32, &0u32, &u32::MAX)
+        .get(0)
+        .unwrap();
+    assert_eq!(entry.snoozed_until_ledger, Some(200));
+    assert_eq!(entry.config.updated_ledger, 100);
+}
+
+/// An expiry passing changes the active state without bumping `updated_ledger`.
+/// The alert is active up to `expires_at_ledger - 1` and inactive from it on.
+#[test]
+fn test_expiry_is_evaluable_from_sync_state_without_ledger_bump() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    env.ledger().with_mut(|li| li.sequence_number = 100);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    client.set_alert_expiry(&owner, &id, &Some(300u32));
+    // Cursor a client holds after it synced the expiry write at ledger 100.
+    let cursor = 101u32;
+
+    env.ledger().with_mut(|li| li.sequence_number = 299);
+    assert_eq!(client.get_alert_active(&owner, &id), Some(true));
+
+    // Crossing the expiry at ledger 300: the active state flips...
+    env.ledger().with_mut(|li| li.sequence_number = 300);
+    assert_eq!(client.get_alert_active(&owner, &id), Some(false));
+    assert_eq!(
+        client
+            .get_active_contract_alerts_paged(&owner, &target, &0, &10)
+            .len(),
+        0
+    );
+    // ...but no sync query from the held cursor reports it.
+    assert!(client
+        .get_alerts_modified_since_ledger(&cursor, &0u32, &u32::MAX)
+        .is_empty());
+    assert!(client
+        .get_alerts_modified_since_ledger_with_sync_state(&cursor, &0u32, &u32::MAX)
+        .is_empty());
+    // The absolute expiry is returned so the client can evaluate it.
+    let entry = client
+        .get_alerts_modified_since_ledger_with_sync_state(&0u32, &0u32, &u32::MAX)
+        .get(0)
+        .unwrap();
+    assert_eq!(entry.expires_at_ledger, Some(300));
+    assert_eq!(entry.snoozed_until_ledger, None);
+    assert_eq!(entry.config.updated_ledger, 100);
 }
 
 // ── #397: storage schema version and migration entrypoint ──────────────────

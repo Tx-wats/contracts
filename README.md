@@ -402,7 +402,9 @@ must be a registered watcher or the call fails with `NotAWatcher`.
 
 Every list getter (including `get_alerts_by_ids`, `get_alerts_modified_since`
 and `get_alerts_modified_since_ledger`) returns `Vec<(u64, AlertConfig)>`:
-each config is paired with its alert ID.
+each config is paired with its alert ID. `get_alerts_modified_since_ledger`
+returns `FullResyncRequired` (error 37) for a non-zero `since_ledger` below
+`get_min_sync_ledger`, so a stale cursor cannot silently miss removals.
 
 ```bash
 # Retrieve a single alert config by ID

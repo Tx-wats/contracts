@@ -423,6 +423,12 @@ pub enum ContractError {
     /// Returned by `set_alert_expiry` when `active_until_ledger` is at or before
     /// the current ledger sequence (instantly expired).
     InvalidAlertExpiry = 34,
+    /// Returned by `get_alerts_modified_since_ledger` and
+    /// `get_alerts_modified_since_ledger_with_sync_state` when `since_ledger` is
+    /// below [`AlertRegistry::get_min_sync_ledger`] (and not `0`): removal
+    /// tombstones in that window may already be expired, so the client must
+    /// discard local state and resync with `since_ledger = 0` (#721).
+    FullResyncRequired = 37,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -732,11 +738,12 @@ impl AlertRegistry {
     /// avoid overflow regardless of the alert count.  `NEXT_ID` is kept as
     /// `u64` throughout; it is never truncated to `u32`.
     ///
-    /// The current build has no registered per-version field rewrite, so each
-    /// call advances the cursor over the live alert ID range doing no work,
-    /// and the version is only committed once `cursor` reaches
-    /// [`AlertRegistry::get_alert_count`]; see `docs/upgrade-guide.md` for how
-    /// to add a real rewrite step for a future layout change.
+    /// Each call applies the per-alert step registered for `(from, to)` to the
+    /// alert IDs in `[cursor, returned cursor)`. Pairs with no registered step
+    /// are rejected with [`ContractError::InvalidSchemaVersion`], so a version
+    /// is never committed without its transform having run. The version is
+    /// only committed once `cursor` reaches [`AlertRegistry::get_alert_count`];
+    /// see `docs/upgrade-guide.md` for how to register a step for a new layout.
     ///
     /// # Auth
     /// Requires a valid Stellar auth signature from the current admin.
@@ -776,6 +783,7 @@ impl AlertRegistry {
         if to <= from {
             return Err(ContractError::InvalidSchemaVersion);
         }
+        let step = Self::migration_step(from, to).ok_or(ContractError::InvalidSchemaVersion)?;
 
         // Enforce on-chain cursor: the caller must resume exactly where the
         // last call left off.  For the very first call in a migration the
@@ -791,6 +799,10 @@ impl AlertRegistry {
         let next_cursor: u64 = cursor
             .saturating_add(u64::from(MAX_PRUNE_PER_CALL))
             .min(total);
+
+        for id in cursor..next_cursor {
+            step(&env, id);
+        }
 
         if next_cursor >= total {
             // Migration complete: bump schema version and clean up cursor.
@@ -1770,12 +1782,19 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-
-
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("update")),
-            (config_id, config.owner.clone(), active),
-        );
+        // #725: gated deployments omit the owner address (see
+        // `EVENT_SCHEMA_VERSION_REDACTED`); the 2-tuple shape distinguishes it.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("update")),
+                (config_id, active),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("update")),
+                (config_id, config.owner.clone(), active),
+            );
+        }
         Ok(())
     }
 
@@ -1881,15 +1900,21 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-
-
         // Distinct topic from `update_alert`'s `alert.update`: an indexer can
         // tell an activation toggle (rules unchanged) from a rules rewrite
-        // without re-fetching the alert (#382).
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("act_set")),
-            (config_id, config.owner, active),
-        );
+        // without re-fetching the alert (#382). #725: gated deployments omit
+        // the owner address; the 2-tuple shape distinguishes the payload.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("act_set")),
+                (config_id, active),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("act_set")),
+                (config_id, config.owner, active),
+            );
+        }
         Ok(())
     }
 
@@ -2745,19 +2770,34 @@ impl AlertRegistry {
             .persistent()
             .remove(&DataKey::AlertExpiry(config_id));
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("transfer")),
-            (
-                EVENT_SCHEMA_VERSION,
-                config_id,
-                old_owner,
-                new_owner,
-                tags_cleared,
-                snooze_cleared,
-                expiry_cleared,
-                pending_webhook_cleared,
-            ),
-        );
+        // #725: gated deployments omit both owner addresses.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("transfer")),
+                (
+                    EVENT_SCHEMA_VERSION_REDACTED,
+                    config_id,
+                    tags_cleared,
+                    snooze_cleared,
+                    expiry_cleared,
+                    pending_webhook_cleared,
+                ),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("transfer")),
+                (
+                    EVENT_SCHEMA_VERSION,
+                    config_id,
+                    old_owner,
+                    new_owner,
+                    tags_cleared,
+                    snooze_cleared,
+                    expiry_cleared,
+                    pending_webhook_cleared,
+                ),
+            );
+        }
         Ok(())
     }
 
@@ -3947,22 +3987,33 @@ impl AlertRegistry {
     /// in the ID range `[offset, offset + limit)` (clamped to the current
     /// alert count) with `updated_ledger >= since_ledger`.
     ///
+    /// # Errors
+    /// [`ContractError::FullResyncRequired`] when `since_ledger` is non-zero and
+    /// below [`AlertRegistry::get_min_sync_ledger`]: tombstones in that window
+    /// may have expired, so the caller must resync from `since_ledger = 0`.
+    ///
+    /// # Snooze and expiry
+    /// A snooze elapsing or an expiry passing does not change `updated_ledger`,
+    /// so this query never reports those transitions. Clients must evaluate
+    /// them locally; see [`AlertRegistry::get_alerts_modified_since_ledger_with_sync_state`],
+    /// which returns the absolute deadlines needed for that evaluation.
+    ///
     /// # Note
     /// The scan cost of a single call is bounded by `limit`, not by the total
     /// size of the registry, so callers should page through with a bounded
     /// `limit` (see [`AlertRegistry::get_global_alert_limit`] for an admin-settable ceiling
     /// on total registry size) rather than requesting the whole ID space in
     /// one call.
-    #[must_use]
     pub fn get_alerts_modified_since_ledger(
         env: Env,
         since_ledger: u32,
         offset: u32,
         limit: u32,
-    ) -> Vec<AlertConfig> {
-        Self::scan_alerts_modified(&env, offset, limit, |cfg| {
+    ) -> Result<Vec<AlertConfig>, ContractError> {
+        Self::assert_sync_cursor_in_window(&env, since_ledger)?;
+        Ok(Self::scan_alerts_modified(&env, offset, limit, |cfg| {
             cfg.updated_ledger >= since_ledger
-        })
+        }))
     }
 
     /// Get alerts modified since a ledger, including snooze/expiry/suspension state.
@@ -3970,12 +4021,26 @@ impl AlertRegistry {
     /// Like [`AlertRegistry::get_alerts_modified_since_ledger`], but also includes
     /// whether each alert is suspended, its snooze deadline, and its expiry deadline.
     /// This avoids three extra calls per alert for watchers deciding whether to fire.
+    /// Returns [`ContractError::FullResyncRequired`] under the same condition.
+    ///
+    /// # Client-side evaluation
+    /// `snoozed_until_ledger` and `expires_at_ledger` are absolute ledger
+    /// sequences, not flags. An alert is active at ledger `L` when all of:
+    /// - `config.active` is `true` and `is_suspended` is `false`;
+    /// - `snoozed_until_ledger` is `None` or `<= L` (snoozed while `L < until`);
+    /// - `expires_at_ledger` is `None` or `> L` (expired once `L >= expiry`).
+    ///
+    /// Snooze end and expiry happen at those ledgers without changing
+    /// `updated_ledger`, so a client must re-evaluate at those ledgers rather
+    /// than waiting for the alert to reappear in a sync result. Deadlines already
+    /// in the past are returned as stored and must be compared to `L`.
     pub fn get_alerts_modified_since_ledger_with_sync_state(
         env: Env,
         since_ledger: u32,
         offset: u32,
         limit: u32,
-    ) -> Vec<AlertConfigWithSyncState> {
+    ) -> Result<Vec<AlertConfigWithSyncState>, ContractError> {
+        Self::assert_sync_cursor_in_window(&env, since_ledger)?;
         let total: u64 = env
             .storage()
             .instance()
@@ -4015,7 +4080,7 @@ impl AlertRegistry {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// Return the oldest ledger sequence from which incremental sync is
@@ -4025,11 +4090,21 @@ impl AlertRegistry {
     /// removal at ledger `L` is only guaranteed visible until
     /// `L + TOMBSTONE_TTL`. A client whose sync cursor (the `since_ledger` it
     /// would pass to [`Self::get_alerts_modified_since_ledger`]) is below this
-    /// value may have missed tombstones and must fall back to a full resync
-    /// (`since_ledger = 0`, discarding local state first).
+    /// value may have missed tombstones. Those reads now return
+    /// [`ContractError::FullResyncRequired`] for such cursors, so the client must
+    /// fall back to a full resync (`since_ledger = 0`, discarding local state first).
     #[must_use]
     pub fn get_min_sync_ledger(env: Env) -> u32 {
         env.ledger().sequence().saturating_sub(TOMBSTONE_TTL)
+    }
+
+    /// Reject a non-zero sync cursor that predates the tombstone window (#721).
+    /// `0` is always accepted: it is the full-resync request itself.
+    fn assert_sync_cursor_in_window(env: &Env, since_ledger: u32) -> Result<(), ContractError> {
+        if since_ledger != 0 && since_ledger < Self::get_min_sync_ledger(env.clone()) {
+            return Err(ContractError::FullResyncRequired);
+        }
+        Ok(())
     }
 
     /// Get the total number of alerts ever registered.
@@ -4348,10 +4423,19 @@ impl AlertRegistry {
 
         if dropped > 0 {
             Self::drop_dangling_ids(env, owner, &dangling, &kept);
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("pruned")),
-                (owner.clone(), dropped, dangling),
-            );
+            // #725: gated deployments replace the owner address with the
+            // redacted schema version (the leading field's type distinguishes them).
+            if Self::is_watcher_gating_enabled(env.clone()) {
+                env.events().publish(
+                    (symbol_short!("alert"), symbol_short!("pruned")),
+                    (EVENT_SCHEMA_VERSION_REDACTED, dropped, dangling),
+                );
+            } else {
+                env.events().publish(
+                    (symbol_short!("alert"), symbol_short!("pruned")),
+                    (owner.clone(), dropped, dangling),
+                );
+            }
         }
 
         if end < ids.len() {
@@ -4841,6 +4925,28 @@ impl AlertRegistry {
             soroban_sdk::Symbol::new(env, "OwnerActiveCount"),
             owner.clone(),
         )
+    }
+
+    /// Per-alert transform for the registered schema step `from → to`, or
+    /// `None` if no step is registered for that pair.
+    fn migration_step(from: u32, to: u32) -> Option<fn(&Env, u64)> {
+        match (from, to) {
+            (1, 2) => Some(Self::migrate_alert_v1_to_v2),
+            _ => None,
+        }
+    }
+
+    /// Schema 1 → 2 step for one alert ID: moves the owner's counter from its
+    /// pre-rename key to `OwnerLiveCount` now, instead of on the owner's next
+    /// read. Alerts removed since registration have no record and are skipped.
+    fn migrate_alert_v1_to_v2(env: &Env, id: u64) {
+        if let Some(config) = env
+            .storage()
+            .persistent()
+            .get::<_, AlertConfig>(&DataKey::Alert(id))
+        {
+            Self::owner_live_count(env, &config.owner);
+        }
     }
 
     /// Persist the running per-owner live-alert counter with a refreshed TTL.
@@ -7376,6 +7482,55 @@ mod tests_legacy {
         env.ledger()
             .with_mut(|li| li.sequence_number = 100 + TOMBSTONE_TTL + 5);
         assert_eq!(client.get_min_sync_ledger(), 105);
+    }
+
+    // 22d. Cursors older than the tombstone window get an explicit full-resync error (#721)
+    #[test]
+    fn test_sync_cursor_past_tombstone_ttl_requires_full_resync() {
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+        env.ledger().with_mut(|li| li.sequence_number = 100);
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "A"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        client.remove_alert(&owner, &id);
+
+        // Advance past the tombstone window: min sync ledger is now 105.
+        env.ledger()
+            .with_mut(|li| li.sequence_number = 100 + TOMBSTONE_TTL + 5);
+        assert_eq!(client.get_min_sync_ledger(), 105);
+
+        // A cursor below the window must not silently return a partial result.
+        assert_eq!(
+            client
+                .try_get_alerts_modified_since_ledger(&104u32, &0u32, &u32::MAX)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::FullResyncRequired
+        );
+        assert_eq!(
+            client
+                .try_get_alerts_modified_since_ledger_with_sync_state(&104u32, &0u32, &u32::MAX)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::FullResyncRequired
+        );
+
+        // A cursor at the boundary is accepted, and 0 is always the resync request.
+        assert!(client
+            .try_get_alerts_modified_since_ledger(&105u32, &0u32, &u32::MAX)
+            .is_ok());
+        assert!(client
+            .try_get_alerts_modified_since_ledger(&0u32, &0u32, &u32::MAX)
+            .is_ok());
+        assert!(client
+            .try_get_alerts_modified_since_ledger_with_sync_state(&0u32, &0u32, &u32::MAX)
+            .is_ok());
     }
 
     // 23. since is exclusive of nothing — boundary value exactly equal is included

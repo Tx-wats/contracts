@@ -850,7 +850,7 @@ passing a larger value is safe and does not create an unbounded RPC simulation.
 
 ### `get_min_sync_ledger`
 
-Returns the oldest ledger sequence from which incremental sync is guaranteed to include every removal tombstone (`current_ledger - TOMBSTONE_TTL`, saturating at 0). If a client's `since_ledger` cursor is below this value it must fall back to a full resync.
+Returns the oldest ledger sequence from which incremental sync is guaranteed to include every removal tombstone (`current_ledger - TOMBSTONE_TTL`, saturating at 0). If a client's `since_ledger` cursor is below this value it must fall back to a full resync. The sync reads enforce this: `get_alerts_modified_since_ledger` and `get_alerts_modified_since_ledger_with_sync_state` return `ContractError::FullResyncRequired` (error code `37`) for any non-zero `since_ledger` below this value instead of silently omitting removals. `since_ledger = 0` is never rejected.
 
 **Returns:** `u32`
 
@@ -879,7 +879,31 @@ Provides unambiguous **incremental sync** for watcher nodes keyed on monotonic l
 | `offset` | `u32` | Number of alert IDs to skip from the start of ID space |
 | `limit` | `u32` | Maximum number of IDs to scan |
 
-**Returns:** `Vec<(u64, AlertConfig)>` — live alerts matching `updated_ledger >= since_ledger`.
+**Returns:** `Result<Vec<AlertConfig>, ContractError>` — live alerts and removal tombstones matching `updated_ledger >= since_ledger`.
+
+**Errors:** `FullResyncRequired` (37) when `since_ledger` is non-zero and below [`get_min_sync_ledger`](#get_min_sync_ledger). The client must discard its local state and resync from `since_ledger = 0`.
+
+**Snooze and expiry are not reported here.** A snooze elapsing or an expiry passing changes whether an alert is active without changing `updated_ledger`. Use [`get_alerts_modified_since_ledger_with_sync_state`](#get_alerts_modified_since_ledger_with_sync_state) and evaluate the transitions locally.
+
+---
+
+### `get_alerts_modified_since_ledger_with_sync_state`
+
+Like [`get_alerts_modified_since_ledger`](#get_alerts_modified_since_ledger), but each entry is an `AlertConfigWithSyncState` that also carries `is_suspended`, `snoozed_until_ledger` and `expires_at_ledger`. The two deadlines are absolute ledger sequences, not flags.
+
+**Client-side evaluation.** An alert is active at ledger `L` when all of the following hold:
+
+- `config.active` is `true` and `is_suspended` is `false`;
+- `snoozed_until_ledger` is `None` or `<= L`;
+- `expires_at_ledger` is `None` or `> L`.
+
+Snooze ends and expiries happen at those ledgers without a write, so `updated_ledger` does not change. Re-evaluate at those ledgers. Do not wait for the alert to reappear in a sync result. Deadlines already in the past remain stored and are returned as-is.
+
+**Parameters:** same as [`get_alerts_modified_since_ledger`](#get_alerts_modified_since_ledger).
+
+**Returns:** `Result<Vec<AlertConfigWithSyncState>, ContractError>`.
+
+**Errors:** `FullResyncRequired` (37), as for [`get_alerts_modified_since_ledger`](#get_alerts_modified_since_ledger).
 
 ---
 

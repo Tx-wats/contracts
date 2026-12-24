@@ -52,5 +52,6 @@ mod tests {
         assert_eq!(ContractError::WebhookProposalExpired as u32, 29);
         assert_eq!(ContractError::RevisionMismatch as u32, 30);
         assert_eq!(ContractError::TooManyTags as u32, 36);
+        assert_eq!(ContractError::FullResyncRequired as u32, 37);
     }
 }
