@@ -11,9 +11,11 @@
 #![warn(rustdoc::broken_intra_doc_links)]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contractmeta, contracttype, symbol_short, vec, Address,
-    BytesN, Env, String, Symbol, Vec,
+    contract, contracterror, contractimpl, contractmeta, contracttype, vec, Address, BytesN, Env,
+    String, Vec,
 };
+
+pub mod events;
 
 contractmeta!(key = "Name", val = "WatcherRegistry");
 contractmeta!(key = "Version", val = env!("CARGO_PKG_VERSION"));
@@ -402,8 +404,7 @@ impl WatcherRegistry {
             .instance()
             .set(&DataKey::SchemaVersion, &CURRENT_SCHEMA_VERSION);
 
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("init")), (admin,));
+        events::AdminInit { admin }.publish(&env);
     }
 
     /// Initialize the registry with a single bootstrap admin. Can only be called once.
@@ -440,8 +441,7 @@ impl WatcherRegistry {
                 .set(&DataKey::SchemaVersion, &CURRENT_SCHEMA_VERSION);
         }
 
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("init")), (admin,));
+        events::AdminInit { admin }.publish(&env);
 
         Ok(())
     }
@@ -517,10 +517,11 @@ impl WatcherRegistry {
         }
         env.storage().instance().set(&DataKey::Admins, &updated);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("remove")),
-            (caller.clone(), target_admin.clone()),
-        );
+        events::AdminRemove {
+            caller: caller.clone(),
+            target_admin: target_admin.clone(),
+        }
+        .publish(&env);
 
         // A pending admin transfer proposed by the just-removed admin is no
         // longer trustworthy: invalidate it so it cannot be accepted later by
@@ -534,10 +535,10 @@ impl WatcherRegistry {
                 env.storage()
                     .instance()
                     .remove(&DataKey::PendingAdminTransfer);
-                env.events().publish(
-                    (symbol_short!("admin"), symbol_short!("cancel")),
-                    (caller.clone(),),
-                );
+                events::AdminCancel {
+                    admin: caller.clone(),
+                }
+                .publish(&env);
             }
         }
 
@@ -550,8 +551,7 @@ impl WatcherRegistry {
         {
             if pending.proposer == target_admin {
                 env.storage().instance().remove(&DataKey::PendingAction);
-                env.events()
-                    .publish((symbol_short!("admin"), symbol_short!("cancel")), (caller,));
+                events::AdminCancel { admin: caller }.publish(&env);
             }
         }
 
@@ -616,10 +616,7 @@ impl WatcherRegistry {
             &(admin.clone(), new_admin.clone(), expires_at_ledger),
         );
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("propose")),
-            (admin, new_admin),
-        );
+        events::AdminPropose { admin, new_admin }.publish(&env);
 
         Ok(())
     }
@@ -715,8 +712,7 @@ impl WatcherRegistry {
             .instance()
             .remove(&DataKey::PendingAdminTransfer);
 
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("cancel")), (admin,));
+        events::AdminCancel { admin }.publish(&env);
 
         Ok(())
     }
@@ -777,10 +773,7 @@ impl WatcherRegistry {
 
         Self::increment_watcher_count(&env);
 
-        env.events().publish(
-            (symbol_short!("watcher"), symbol_short!("register")),
-            (watcher,),
-        );
+        events::WatcherRegister { watcher }.publish(&env);
 
         Ok(())
     }
@@ -830,10 +823,7 @@ impl WatcherRegistry {
 
             current.push_back(watcher.clone());
             Self::increment_watcher_count(&env);
-            env.events().publish(
-                (symbol_short!("watcher"), symbol_short!("register")),
-                (watcher,),
-            );
+            events::WatcherRegister { watcher }.publish(&env);
         }
         env.storage().instance().set(&DataKey::Watchers, &current);
 
@@ -891,10 +881,7 @@ impl WatcherRegistry {
         // watcher's trust has been revoked.
         if removed {
             Self::decrement_watcher_count(&env);
-            env.events().publish(
-                (symbol_short!("watcher"), symbol_short!("remove")),
-                (watcher,),
-            );
+            events::WatcherRemove { watcher }.publish(&env);
         }
 
         Ok(())
@@ -970,10 +957,10 @@ impl WatcherRegistry {
             let w = to_remove.get(i).unwrap();
             Self::delete_watcher_metadata(&env, &w);
             Self::decrement_watcher_count(&env);
-            env.events().publish(
-                (symbol_short!("watcher"), symbol_short!("remove")),
-                (w,),
-            );
+            events::WatcherRemove {
+                watcher: w,
+            }
+            .publish(&env);
         }
 
         Ok(())
@@ -1053,14 +1040,15 @@ impl WatcherRegistry {
 
         env.storage().instance().set(&DataKey::Watchers, &updated);
 
-        env.events().publish(
-            (symbol_short!("watcher"), symbol_short!("remove")),
-            (old_watcher.clone(),),
-        );
-        env.events().publish(
-            (symbol_short!("watcher"), symbol_short!("replace")),
-            (old_watcher, new_watcher),
-        );
+        events::WatcherRemove {
+            watcher: old_watcher.clone(),
+        }
+        .publish(&env);
+        events::WatcherReplace {
+            old_watcher,
+            new_watcher,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -1180,10 +1168,7 @@ impl WatcherRegistry {
                 .extend_ttl(&scope_key, DEFAULT_TTL, MAX_TTL);
         }
 
-        env.events().publish(
-            (symbol_short!("watcher"), symbol_short!("scope")),
-            (watcher, scope),
-        );
+        events::WatcherScope { watcher, scope }.publish(&env);
 
         Ok(())
     }
@@ -1224,8 +1209,10 @@ impl WatcherRegistry {
             .persistent()
             .remove(&DataKey::WatcherScopeNone(watcher.clone()));
 
-        env.events()
-            .publish((symbol_short!("watcher"), symbol_short!("unscoped")), (watcher,));
+        events::WatcherUnscoped {
+            watcher,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -1283,10 +1270,12 @@ impl WatcherRegistry {
                 if info.operator.len() > MAX_OPERATOR_LEN {
                     return Err(ContractError::OperatorTooLong);
                 }
-                env.events().publish(
-                    (symbol_short!("watcher"), symbol_short!("info")),
-                    (watcher, info.label.clone(), info.operator.clone()),
-                );
+                events::WatcherInfoSet {
+                    watcher,
+                    label: info.label.clone(),
+                    operator: info.operator.clone(),
+                }
+                .publish(&env);
                 env.storage().persistent().set(&key, &info);
                 env.storage()
                     .persistent()
@@ -1410,8 +1399,7 @@ impl WatcherRegistry {
             let w = watchers.get(i).unwrap();
             if i < remove_count {
                 Self::delete_watcher_metadata(&env, &w);
-                env.events()
-                    .publish((symbol_short!("watcher"), symbol_short!("remove")), (w,));
+                events::WatcherRemove { watcher: w }.publish(&env);
             } else {
                 remaining.push_back(w);
             }
@@ -1527,8 +1515,7 @@ impl WatcherRegistry {
         Self::assert_admin_or_guardian(&env, &caller)?;
         if !Self::is_paused(env.clone()) {
             env.storage().instance().set(&DataKey::Paused, &true);
-            env.events()
-                .publish((symbol_short!("admin"), symbol_short!("pause")), (caller,));
+            events::AdminPause { caller }.publish(&env);
         }
         Ok(())
     }
@@ -1561,10 +1548,7 @@ impl WatcherRegistry {
             None => env.storage().instance().remove(&DataKey::Guardian),
         }
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("guardian")),
-            (admin, guardian),
-        );
+        events::AdminGuardian { admin, guardian }.publish(&env);
 
         Ok(())
     }
@@ -1592,12 +1576,11 @@ impl WatcherRegistry {
         // Idempotent: unpausing a contract that is not paused is a no-op.
         if Self::is_paused(env.clone()) {
             env.storage().instance().set(&DataKey::Paused, &false);
-            env.events()
-                .publish((symbol_short!("admin"), symbol_short!("unpause")), (caller,));
-            env.events().publish(
-                (symbol_short!("admin"), symbol_short!("unpause")),
-                (caller,),
-            );
+            events::AdminUnpause {
+                caller: caller.clone(),
+            }
+            .publish(&env);
+            events::AdminUnpause { caller }.publish(&env);
         }
         Ok(())
     }
@@ -1671,10 +1654,7 @@ impl WatcherRegistry {
         }
 
         env.storage().instance().set(&DataKey::SchemaVersion, &to);
-        env.events().publish(
-            (Symbol::new(&env, "schema"), Symbol::new(&env, "migrate")),
-            (from, to),
-        );
+        events::SchemaMigrate { from, to }.publish(&env);
 
         Ok(0)
     }
@@ -1725,10 +1705,11 @@ impl WatcherRegistry {
 
         env.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("upgrade")),
-            (admin, new_wasm_hash),
-        );
+        events::AdminUpgrade {
+            admin,
+            new_wasm_hash,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -1982,18 +1963,21 @@ impl WatcherRegistry {
             .instance()
             .set(&DataKey::PendingAction, &pending);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("propose")),
-            (caller.clone(), ready_at),
-        );
+        events::AdminProposeAction {
+            caller: caller.clone(),
+            ready_at,
+        }
+        .publish(&env);
 
         // Also publish the queued action itself under a distinct topic so
         // co-admins monitoring events can tell an `Upgrade(hash)` from a
         // `TransferAdmin(addr)` without calling `get_pending_action`.
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("queue")),
-            (caller, ready_at, pending.action),
-        );
+        events::AdminQueue {
+            caller,
+            ready_at,
+            action: pending.action,
+        }
+        .publish(&env);
 
         Ok(ready_at)
     }
@@ -2016,8 +2000,7 @@ impl WatcherRegistry {
         }
         env.storage().instance().remove(&DataKey::PendingAction);
 
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("cancel")), (caller,));
+        events::AdminCancel { admin: caller }.publish(&env);
 
         Ok(())
     }
@@ -2104,20 +2087,23 @@ impl WatcherRegistry {
             AdminAction::Upgrade(new_wasm_hash) => {
                 env.deployer()
                     .update_current_contract_wasm(new_wasm_hash.clone());
-                env.events().publish(
-                    (symbol_short!("admin"), symbol_short!("upgrade")),
-                    (caller.clone(), new_wasm_hash),
-                );
+                events::AdminUpgrade {
+                    admin: caller.clone(),
+                    new_wasm_hash,
+                }
+                .publish(&env);
             }
             AdminAction::SetRequireDifferentExecutor(enable) => {
                 Self::do_set_require_different_executor(&env, &caller, enable);
             }
         }
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("execute")),
-            (caller, proposer, action_for_event),
-        );
+        events::AdminExecute {
+            caller,
+            proposer,
+            action: action_for_event,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2145,10 +2131,11 @@ impl WatcherRegistry {
         env.storage()
             .instance()
             .set(&DataKey::RequireDifferentExecutor, &enable);
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("req2sign")),
-            (caller.clone(), enable),
-        );
+        events::AdminRequireDifferentExecutor {
+            caller: caller.clone(),
+            enable,
+        }
+        .publish(env);
     }
 
     /// Return `Err(TimelockRequired)` when a delay is configured, so sensitive
@@ -2209,10 +2196,11 @@ impl WatcherRegistry {
                 .remove(&DataKey::PendingAdminTransfer);
         }
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("timelock")),
-            (caller.clone(), delay_ledgers),
-        );
+        events::AdminTimelock {
+            caller: caller.clone(),
+            delay_ledgers,
+        }
+        .publish(env);
     }
 
     /// Add `new_admin` to the admin set, idempotently and within [`MAX_ADMINS`].
@@ -2229,10 +2217,11 @@ impl WatcherRegistry {
         admins.push_back(new_admin.clone());
         env.storage().instance().set(&DataKey::Admins, &admins);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("add")),
-            (caller.clone(), new_admin),
-        );
+        events::AdminAdd {
+            caller: caller.clone(),
+            new_admin,
+        }
+        .publish(env);
 
         Ok(())
     }
@@ -2260,16 +2249,18 @@ impl WatcherRegistry {
 
         if env.storage().instance().has(&DataKey::Guardian) {
             env.storage().instance().remove(&DataKey::Guardian);
-            env.events().publish(
-                (symbol_short!("admin"), symbol_short!("guardian")),
-                (actor, Option::<Address>::None),
-            );
+            events::AdminGuardian {
+                admin: actor,
+                guardian: None,
+            }
+            .publish(env);
         }
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("transfer")),
-            (old_admins, new_admin),
-        );
+        events::AdminTransfer {
+            old_admins,
+            new_admin,
+        }
+        .publish(env);
     }
 
 

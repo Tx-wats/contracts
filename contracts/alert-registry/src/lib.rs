@@ -26,6 +26,7 @@ mod tests;
 #[cfg(test)]
 mod cost_baselines;
 
+pub mod events;
 pub mod rule_params;
 
 #[cfg(test)]
@@ -733,8 +734,7 @@ impl AlertRegistry {
             .set(&instance_key::SCHEMAV, &CURRENT_SCHEMA_VERSION);
         Self::extend_instance_ttl(&env);
 
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("init")), (admin,));
+        events::AdminInit { admin }.publish(&env);
     }
 
     /// Initialize the optional admin role for the registry. Can only be called once.
@@ -771,8 +771,7 @@ impl AlertRegistry {
         }
         Self::extend_instance_ttl(&env);
 
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("init")), (admin,));
+        events::AdminInit { admin }.publish(&env);
         Ok(())
     }
 
@@ -890,10 +889,7 @@ impl AlertRegistry {
             env.storage().instance().set(&instance_key::SCHEMAV, &to);
             env.storage().persistent().remove(&cursor_key);
             Self::extend_instance_ttl(&env);
-            env.events().publish(
-                (symbol_short!("schema"), symbol_short!("migrate")),
-                (from, to),
-            );
+            events::SchemaMigrate { from, to }.publish(&env);
         } else {
             // Persist the cursor so the next call is validated.
             env.storage().persistent().set(&cursor_key, &next_cursor);
@@ -945,19 +941,21 @@ impl AlertRegistry {
             env.storage()
                 .instance()
                 .remove(&instance_key::GUARDIAN);
-            env.events().publish(
-                (symbol_short!("admin"), symbol_short!("guardian")),
-                (admin.clone(), Option::<Address>::None),
-            );
+            events::AdminGuardian {
+                admin: admin.clone(),
+                guardian: None,
+            }
+            .publish(&env);
         }
         Self::extend_instance_ttl(&env);
 
         // Admin handover is security-relevant: emit it so off-chain watchers
         // can react to a change of control.
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("transfer")),
-            (admin, new_admin),
-        );
+        events::AdminTransfer {
+            old_admin: admin,
+            new_admin,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1012,10 +1010,7 @@ impl AlertRegistry {
         );
         Self::extend_instance_ttl(&env);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("propose")),
-            (admin, new_admin),
-        );
+        events::AdminPropose { admin, new_admin }.publish(&env);
 
         Ok(())
     }
@@ -1079,17 +1074,19 @@ impl AlertRegistry {
             env.storage()
                 .instance()
                 .remove(&instance_key::GUARDIAN);
-            env.events().publish(
-                (symbol_short!("admin"), symbol_short!("guardian")),
-                (old_admin.clone(), Option::<Address>::None),
-            );
+            events::AdminGuardian {
+                admin: old_admin.clone(),
+                guardian: None,
+            }
+            .publish(&env);
         }
         Self::extend_instance_ttl(&env);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("transfer")),
-            (old_admin, new_admin),
-        );
+        events::AdminTransfer {
+            old_admin,
+            new_admin,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -1123,12 +1120,11 @@ impl AlertRegistry {
             .remove(&DataKey::PendingAdminTransfer);
         Self::extend_instance_ttl(&env);
 
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("cancel")), (admin,));
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("cancel")),
-            (admin,),
-        );
+        events::AdminCancel {
+            admin: admin.clone(),
+        }
+        .publish(&env);
+        events::AdminCancel { admin }.publish(&env);
 
         Ok(())
     }
@@ -1158,10 +1154,11 @@ impl AlertRegistry {
 
         env.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("upgrade")),
-            (admin, new_wasm_hash),
-        );
+        events::AdminUpgrade {
+            admin,
+            new_wasm_hash,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -1261,13 +1258,14 @@ impl AlertRegistry {
         if !Self::is_paused(env.clone()) {
             env.storage().instance().set(&instance_key::PAUSED, &true);
             Self::extend_instance_ttl(&env);
-            env.events()
-                .publish((symbol_short!("admin"), symbol_short!("pause")), caller);
+            events::AdminPause {
+                caller: caller.clone(),
+            }
+            .publish(&env);
         }
         env.storage().instance().set(&instance_key::PAUSED, &true);
         Self::extend_instance_ttl(&env);
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("pause")), caller);
+        events::AdminPause { caller }.publish(&env);
         Ok(())
     }
 
@@ -1288,13 +1286,14 @@ impl AlertRegistry {
         Self::assert_admin(&env, &admin)?;
         env.storage().instance().set(&instance_key::PAUSED, &false);
         Self::extend_instance_ttl(&env);
-        env.events()
-            .publish((symbol_short!("admin"), symbol_short!("unpause")), (admin,));
+        events::AdminUnpause {
+            admin: admin.clone(),
+        }
+        .publish(&env);
         if Self::is_paused(env.clone()) {
             env.storage().instance().set(&instance_key::PAUSED, &false);
             Self::extend_instance_ttl(&env);
-            env.events()
-                .publish((symbol_short!("admin"), symbol_short!("unpause")), admin);
+            events::AdminUnpaused { admin }.publish(&env);
         }
         Ok(())
     }
@@ -1355,10 +1354,11 @@ impl AlertRegistry {
             None => env.storage().instance().remove(&instance_key::GUARDIAN),
         }
         Self::extend_instance_ttl(&env);
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("guardian")),
-            (admin, guardian),
-        );
+        events::AdminGuardian {
+            admin,
+            guardian,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1407,10 +1407,12 @@ impl AlertRegistry {
         env.storage().instance().set(&instance_key::LIMIT, &limit);
         Self::extend_instance_ttl(&env);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("limit")),
-            (admin, symbol_short!("owner"), limit),
-        );
+        events::AdminLimit {
+            admin,
+            scope: symbol_short!("owner"),
+            limit,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1449,10 +1451,12 @@ impl AlertRegistry {
         env.storage().persistent().set(&key, &limit);
         env.storage().persistent().extend_ttl(&key, MAX_TTL, MAX_TTL);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("ownerlim")),
-            (admin, owner, Option::<u32>::Some(limit)),
-        );
+        events::AdminOwnerLimit {
+            admin,
+            owner,
+            limit: Some(limit),
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1477,10 +1481,12 @@ impl AlertRegistry {
             .persistent()
             .remove(&DataKey::OwnerAlertLimit(owner.clone()));
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("ownerlim")),
-            (admin, owner, Option::<u32>::None),
-        );
+        events::AdminOwnerLimit {
+            admin,
+            owner,
+            limit: None,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1519,10 +1525,12 @@ impl AlertRegistry {
         env.storage().instance().set(&instance_key::CLIMIT, &limit);
         Self::extend_instance_ttl(&env);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("limit")),
-            (admin, symbol_short!("contract"), limit),
-        );
+        events::AdminLimit {
+            admin,
+            scope: symbol_short!("contract"),
+            limit,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1563,10 +1571,12 @@ impl AlertRegistry {
             .set(&symbol_short!("GLIMIT"), &limit);
         env.storage().instance().set(&instance_key::GLIMIT, &limit);
         Self::extend_instance_ttl(&env);
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("limit")),
-            (admin, symbol_short!("global"), limit),
-        );
+        events::AdminLimit {
+            admin,
+            scope: symbol_short!("global"),
+            limit,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1629,10 +1639,11 @@ impl AlertRegistry {
             .set(&instance_key::WATCHREG, &watcher_registry);
         Self::extend_instance_ttl(&env);
 
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("watchreg")),
-            (admin, Some(watcher_registry)),
-        );
+        events::AdminWatchreg {
+            admin,
+            watcher_registry: Some(watcher_registry),
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1656,10 +1667,11 @@ impl AlertRegistry {
         env.storage().instance().remove(&symbol_short!("WATCHREG"));
         env.storage().instance().remove(&instance_key::WATCHREG);
         Self::extend_instance_ttl(&env);
-        env.events().publish(
-            (symbol_short!("admin"), symbol_short!("watchreg")),
-            (admin, Option::<Address>::None),
-        );
+        events::AdminWatchreg {
+            admin,
+            watcher_registry: None,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1731,10 +1743,12 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("expiry")),
-            (config_id, caller, active_until_ledger),
-        );
+        events::AlertExpiry {
+            config_id,
+            caller,
+            active_until_ledger,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1901,23 +1915,22 @@ impl AlertRegistry {
         // unless the indexer is itself a registered watcher. See
         // `docs/threat-model-alert-registry.md` for the residual exposure.
         if Self::is_watcher_gating_enabled(env.clone()) {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("register")),
-                (EVENT_SCHEMA_VERSION_REDACTED, id),
-            );
+            events::AlertRegisterRedacted {
+                version: EVENT_SCHEMA_VERSION_REDACTED,
+                id,
+            }
+            .publish(&env);
         } else {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("register")),
-                (
-                    EVENT_SCHEMA_VERSION,
-                    id,
-                    owner,
-                    target_contract,
-                    config.label.clone(),
-                    config.webhook_hash.clone(),
-                    config.rules.clone(),
-                ),
-            );
+            events::AlertRegister {
+                version: EVENT_SCHEMA_VERSION,
+                id,
+                owner,
+                target_contract,
+                label: config.label.clone(),
+                webhook_hash: config.webhook_hash.clone(),
+                rules: config.rules.clone(),
+            }
+            .publish(&env);
         }
 
         Ok(id)
@@ -1988,15 +2001,18 @@ impl AlertRegistry {
         // #725: gated deployments omit the owner address (see
         // `EVENT_SCHEMA_VERSION_REDACTED`); the 2-tuple shape distinguishes it.
         if Self::is_watcher_gating_enabled(env.clone()) {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("update")),
-                (config_id, active),
-            );
+            events::AlertUpdateRedacted {
+                config_id,
+                active,
+            }
+            .publish(&env);
         } else {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("update")),
-                (config_id, config.owner.clone(), active),
-            );
+            events::AlertUpdate {
+                config_id,
+                owner: config.owner.clone(),
+                active,
+            }
+            .publish(&env);
         }
         Ok(())
     }
@@ -2108,15 +2124,18 @@ impl AlertRegistry {
         // without re-fetching the alert (#382). #725: gated deployments omit
         // the owner address; the 2-tuple shape distinguishes the payload.
         if Self::is_watcher_gating_enabled(env.clone()) {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("act_set")),
-                (config_id, active),
-            );
+            events::AlertActSetRedacted {
+                config_id,
+                active,
+            }
+            .publish(&env);
         } else {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("act_set")),
-                (config_id, config.owner, active),
-            );
+            events::AlertActSet {
+                config_id,
+                owner: config.owner,
+                active,
+            }
+            .publish(&env);
         }
         Ok(())
     }
@@ -2203,15 +2222,20 @@ impl AlertRegistry {
         // #745: the hash is config that watcher-gating hides (#585), so gated
         // deployments emit only the redacted version and id.
         if Self::is_watcher_gating_enabled(env.clone()) {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("webhook")),
-                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
-            );
+            events::AlertWebhookRedacted {
+                version: EVENT_SCHEMA_VERSION_REDACTED,
+                config_id,
+                caller,
+            }
+            .publish(&env);
         } else {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("webhook")),
-                (EVENT_SCHEMA_VERSION, config_id, caller, config.webhook_hash.clone()),
-            );
+            events::AlertWebhook {
+                version: EVENT_SCHEMA_VERSION,
+                config_id,
+                caller,
+                webhook_hash: config.webhook_hash.clone(),
+            }
+            .publish(&env);
         }
         Ok(())
     }
@@ -2287,15 +2311,20 @@ impl AlertRegistry {
 
         // #745: see `alert.webhook` for why gated deployments omit the hash.
         if Self::is_watcher_gating_enabled(env.clone()) {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("wh_prop")),
-                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
-            );
+            events::AlertWebhookProposeRedacted {
+                version: EVENT_SCHEMA_VERSION_REDACTED,
+                config_id,
+                caller,
+            }
+            .publish(&env);
         } else {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("wh_prop")),
-                (EVENT_SCHEMA_VERSION, config_id, caller, webhook_hash),
-            );
+            events::AlertWebhookPropose {
+                version: EVENT_SCHEMA_VERSION,
+                config_id,
+                caller,
+                webhook_hash,
+            }
+            .publish(&env);
         }
         Ok(())
     }
@@ -2386,15 +2415,20 @@ impl AlertRegistry {
 
         // #745: see `alert.webhook` for why gated deployments omit the hash.
         if Self::is_watcher_gating_enabled(env.clone()) {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("wh_conf")),
-                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
-            );
+            events::AlertWebhookConfirmRedacted {
+                version: EVENT_SCHEMA_VERSION_REDACTED,
+                config_id,
+                caller,
+            }
+            .publish(&env);
         } else {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("wh_conf")),
-                (EVENT_SCHEMA_VERSION, config_id, caller, config.webhook_hash.clone()),
-            );
+            events::AlertWebhookConfirm {
+                version: EVENT_SCHEMA_VERSION,
+                config_id,
+                caller,
+                webhook_hash: config.webhook_hash.clone(),
+            }
+            .publish(&env);
         }
         Ok(())
     }
@@ -2449,10 +2483,7 @@ impl AlertRegistry {
             .persistent()
             .remove(&DataKey::WebhookProposalLedger(config_id));
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("wh_cancel")),
-            (config_id, caller),
-        );
+        events::AlertWebhookCancel { config_id, caller }.publish(&env);
         Ok(())
     }
 
@@ -2564,10 +2595,7 @@ impl AlertRegistry {
 
         Self::touch_alert(&env, config_id, &config, DEFAULT_TTL);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("renew")),
-            (config_id, caller),
-        );
+        events::AlertRenew { config_id, caller }.publish(&env);
 
         Ok(())
     }
@@ -2609,10 +2637,7 @@ impl AlertRegistry {
 
         Self::touch_alert(&env, config_id, &config, ttl);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("renew")),
-            (config_id, caller),
-        );
+        events::AlertRenew { config_id, caller }.publish(&env);
 
         Ok(())
     }
@@ -2673,10 +2698,7 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("label")),
-            (config_id, caller),
-        );
+        events::AlertLabel { config_id, caller }.publish(&env);
 
         Ok(())
     }
@@ -2715,10 +2737,7 @@ impl AlertRegistry {
                     }
                 }
                 Self::drop_dangling_ids(&env, &caller, &vec![&env, config_id], &kept);
-                env.events().publish(
-                    (symbol_short!("alert"), symbol_short!("remove")),
-                    (config_id, caller),
-                );
+                events::AlertRemove { config_id, caller }.publish(&env);
                 return Ok(());
             }
             return Err(ContractError::AlertNotFound);
@@ -2838,10 +2857,12 @@ impl AlertRegistry {
             .ok_or(ContractError::AlertNotFound)?;
 
         Self::remove_alert_record(&env, &config, config_id, &admin);
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("admin_rm")),
-            (config_id, admin, reason),
-        );
+        events::AlertAdminRemove {
+            config_id,
+            admin,
+            reason,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -2901,10 +2922,12 @@ impl AlertRegistry {
                 .set(&DataKey::AdminSuspensionReason(config_id), &reason);
             Self::persist_alert(&env, config_id, &config);
 
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("admin_off")),
-                (config_id, admin, reason),
-            );
+            events::AlertAdminOff {
+                config_id,
+                admin,
+                reason,
+            }
+            .publish(&env);
         }
         Ok(())
     }
@@ -2943,10 +2966,7 @@ impl AlertRegistry {
                 .persistent()
                 .remove(&DataKey::AdminSuspensionReason(config_id));
             Self::persist_alert(&env, config_id, &config);
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("admin_on")),
-                (config_id, admin),
-            );
+            events::AlertAdminOn { config_id, admin }.publish(&env);
         }
         Ok(())
     }
@@ -3019,10 +3039,13 @@ impl AlertRegistry {
             ALERT_TRANSFER_EXPIRY_LEDGERS,
         );
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("xfer_prop")),
-            (config_id, caller, new_owner, expires_at_ledger),
-        );
+        events::AlertTransferPropose {
+            config_id,
+            caller,
+            new_owner,
+            expires_at_ledger,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -3124,31 +3147,27 @@ impl AlertRegistry {
 
         // #725: gated deployments omit both owner addresses.
         if Self::is_watcher_gating_enabled(env.clone()) {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("transfer")),
-                (
-                    EVENT_SCHEMA_VERSION_REDACTED,
-                    config_id,
-                    tags_cleared,
-                    snooze_cleared,
-                    expiry_cleared,
-                    pending_webhook_cleared,
-                ),
-            );
+            events::AlertTransferRedacted {
+                version: EVENT_SCHEMA_VERSION_REDACTED,
+                config_id,
+                tags_cleared,
+                snooze_cleared,
+                expiry_cleared,
+                pending_webhook_cleared,
+            }
+            .publish(&env);
         } else {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("transfer")),
-                (
-                    EVENT_SCHEMA_VERSION,
-                    config_id,
-                    old_owner,
-                    new_owner,
-                    tags_cleared,
-                    snooze_cleared,
-                    expiry_cleared,
-                    pending_webhook_cleared,
-                ),
-            );
+            events::AlertTransfer {
+                version: EVENT_SCHEMA_VERSION,
+                config_id,
+                old_owner,
+                new_owner,
+                tags_cleared,
+                snooze_cleared,
+                expiry_cleared,
+                pending_webhook_cleared,
+            }
+            .publish(&env);
         }
         Ok(())
     }
@@ -3178,10 +3197,11 @@ impl AlertRegistry {
         }
         Self::clear_pending_transfer(&env, config_id);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("xfer_rej")),
-            (config_id, new_owner),
-        );
+        events::AlertTransferReject {
+            config_id,
+            new_owner,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -3209,10 +3229,7 @@ impl AlertRegistry {
         Self::pending_transfer(&env, config_id)?;
         Self::clear_pending_transfer(&env, config_id);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("xfer_can")),
-            (config_id, caller),
-        );
+        events::AlertTransferCancel { config_id, caller }.publish(&env);
         Ok(())
     }
 
@@ -3369,10 +3386,7 @@ impl AlertRegistry {
         }
 
         if count > 0 {
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("rm_all")),
-                (caller, count),
-            );
+            events::AlertRemoveAll { caller, count }.publish(&env);
         }
         Ok(count)
     }
@@ -3416,10 +3430,11 @@ impl AlertRegistry {
 
         Self::touch_alert(&env, config_id, &config, effective_ttl);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("bump")),
-            (config_id, effective_ttl),
-        );
+        events::AlertBump {
+            config_id,
+            effective_ttl,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -3513,10 +3528,13 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("tags")),
-            (EVENT_SCHEMA_VERSION, config_id, caller, tags.len() as u32),
-        );
+        events::AlertTags {
+            version: EVENT_SCHEMA_VERSION,
+            config_id,
+            caller,
+            tag_count: tags.len() as u32,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -3632,15 +3650,18 @@ impl AlertRegistry {
 
             // #725: gated deployments omit the owner address.
             if Self::is_watcher_gating_enabled(env.clone()) {
-                env.events().publish(
-                    (symbol_short!("alert"), symbol_short!("act_set")),
-                    (config_id, active),
-                );
+                events::AlertActSetRedacted {
+                    config_id,
+                    active,
+                }
+                .publish(&env);
             } else {
-                env.events().publish(
-                    (symbol_short!("alert"), symbol_short!("act_set")),
-                    (config_id, caller.clone(), active),
-                );
+                events::AlertActSet {
+                    config_id,
+                    owner: caller.clone(),
+                    active,
+                }
+                .publish(&env);
             }
         }
 
@@ -3750,10 +3771,13 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("snooze")),
-            (EVENT_SCHEMA_VERSION, config_id, caller, until_ledger),
-        );
+        events::AlertSnooze {
+            version: EVENT_SCHEMA_VERSION,
+            config_id,
+            caller,
+            until_ledger,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -4330,10 +4354,11 @@ impl AlertRegistry {
             // One counter adjustment per pass, not per alert: the counter is the
             // O(1) source for `get_active_alert_count` (#385).
             Self::adjust_owner_active_count(&env, &caller, -(count as i32));
-            env.events().publish(
-                (symbol_short!("alert"), symbol_short!("bulk_off")),
-                (caller.clone(), count),
-            );
+            events::AlertBulkOff {
+                caller: caller.clone(),
+                count,
+            }
+            .publish(&env);
         }
 
         // Return the cursor position after this call so callers know whether
@@ -4400,10 +4425,12 @@ impl AlertRegistry {
         // is a different alert, so any pending transfer must be re-proposed.
         Self::clear_pending_transfer(&env, config_id);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("retarget")),
-            (config_id, old_target, new_target),
-        );
+        events::AlertRetarget {
+            config_id,
+            old_target,
+            new_target,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -4720,10 +4747,11 @@ impl AlertRegistry {
         }
 
         Self::set_owner_active_count(&env, &owner, actual_active);
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("recount")),
-            (owner, actual_active),
-        );
+        events::AlertRecount {
+            owner,
+            actual_active,
+        }
+        .publish(&env);
         Ok(actual_active)
     }
 
@@ -4949,15 +4977,19 @@ impl AlertRegistry {
             // #725: gated deployments replace the owner address with the
             // redacted schema version (the leading field's type distinguishes them).
             if Self::is_watcher_gating_enabled(env.clone()) {
-                env.events().publish(
-                    (symbol_short!("alert"), symbol_short!("pruned")),
-                    (EVENT_SCHEMA_VERSION_REDACTED, dropped, dangling),
-                );
+                events::AlertPrunedRedacted {
+                    version: EVENT_SCHEMA_VERSION_REDACTED,
+                    dropped,
+                    dangling,
+                }
+                .publish(env);
             } else {
-                env.events().publish(
-                    (symbol_short!("alert"), symbol_short!("pruned")),
-                    (owner.clone(), dropped, dangling),
-                );
+                events::AlertPruned {
+                    owner: owner.clone(),
+                    dropped,
+                    dangling,
+                }
+                .publish(env);
             }
         }
 
@@ -5303,10 +5335,11 @@ impl AlertRegistry {
             Self::adjust_owner_active_count(env, &config.owner, -1);
         }
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("remove")),
-            (config_id, caller.clone()),
-        );
+        events::AlertRemove {
+            config_id,
+            caller: caller.clone(),
+        }
+        .publish(env);
     }
 
     /// Write `config` (and its cheap [`DataKey::AlertActive`] mirror) under

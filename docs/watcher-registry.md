@@ -1110,8 +1110,8 @@ The contract defines a single error enum ([`lib.rs`](../contracts/watcher-regist
 stale against the real `lib.rs` — the real enum has several duplicated
 discriminants and the real constant is `MAX_SCOPE_LEN`. Pre-existing,
 left as-is here since reconciling the whole table is out of scope for this
-change; the two new rows above intentionally omit a discriminant number
-rather than add another possibly-wrong one.)
+change; the `BatchTooLarge` row above intentionally omits a discriminant
+number rather than add another possibly-wrong one.)
 
 See [Error handling: raw vs `try_` calls](#error-handling-raw-vs-try_-calls) for how these surface through the generated SDK client.
 
