@@ -102,27 +102,64 @@ jobs:
           echo "Provisioning deployer identity from secret..."
           stellar keys add deployer --secret-key <<< "$MAINNET_DEPLOYER_SECRET"
 
+      # Issue #792 — Resolve and validate the watcher list before the deploy
+      # spends mainnet XLM. MAINNET_WATCHER_ADDRESSES is a repository variable
+      # holding one or more Stellar account addresses, separated by newlines,
+      # commas and/or whitespace. The legacy single-address
+      # MAINNET_WATCHER_ADDRESS variable still works as a fallback.
+      - name: Resolve watcher addresses
+        id: watchers
+        env:
+          MAINNET_WATCHER_ADDRESSES: ${{ vars.MAINNET_WATCHER_ADDRESSES }}
+          MAINNET_WATCHER_ADDRESS: ${{ vars.MAINNET_WATCHER_ADDRESS }}
+        run: |
+          set -euo pipefail
+          WATCHER_LIST="$MAINNET_WATCHER_ADDRESSES"
+          if [ -z "$WATCHER_LIST" ]; then
+            WATCHER_LIST="$MAINNET_WATCHER_ADDRESS"
+            if [ -n "$WATCHER_LIST" ]; then
+              echo "MAINNET_WATCHER_ADDRESSES is empty; falling back to legacy MAINNET_WATCHER_ADDRESS"
+            fi
+          fi
+          if [ -z "$WATCHER_LIST" ]; then
+            echo "ERROR: no watcher configured. Set the MAINNET_WATCHER_ADDRESSES repository variable to one or more Stellar account addresses (separated by newlines, commas and/or whitespace), or set the legacy MAINNET_WATCHER_ADDRESS variable." >&2
+            exit 1
+          fi
+          VALIDATED=()
+          for entry in $(printf '%s' "$WATCHER_LIST" | tr ',' ' '); do
+            if [[ ! "$entry" =~ ^G[A-Z2-7]{55}$ ]]; then
+              echo "ERROR: invalid watcher address '$entry' (expected a Stellar account address: G followed by 55 base-32 characters)" >&2
+              exit 1
+            fi
+            VALIDATED+=("$entry")
+          done
+          echo "Validated ${#VALIDATED[@]} watcher address(es): ${VALIDATED[*]}"
+          {
+            echo "count=${#VALIDATED[@]}"
+            echo "watchers=${VALIDATED[*]}"
+          } >> "$GITHUB_OUTPUT"
+
+      # Issue #792 — Forward every validated watcher as a repeated --watcher
+      # argument; scripts/lib/common.sh also rejects malformed entries.
+      # MAINNET_RPC_URL is required because mainnet has no public default RPC.
       - name: Deploy contracts
         id: deploy
         env:
           STELLAR_IDENTITY: deployer
           NETWORK: mainnet
           MAINNET_RPC_URL: ${{ secrets.MAINNET_RPC_URL }}
-          MAINNET_WATCHER_ADDRESS: ${{ vars.MAINNET_WATCHER_ADDRESS }}
+          MAINNET_WATCHER_LIST: ${{ steps.watchers.outputs.watchers }}
         run: |
+          set -euo pipefail
           if [ -z "$MAINNET_RPC_URL" ]; then
-            echo "ERROR: MAINNET_RPC_URL secret is not set in mainnet-production environment" >&2
+            echo "ERROR: MAINNET_RPC_URL secret is not set for the mainnet-production environment (mainnet has no public default RPC)" >&2
             exit 1
           fi
-          if [ -z "$MAINNET_WATCHER_ADDRESS" ]; then
-            echo "ERROR: MAINNET_WATCHER_ADDRESS variable is not set in mainnet-production environment" >&2
-            exit 1
-          fi
-          if [[ ! "$MAINNET_WATCHER_ADDRESS" =~ ^[CG][A-Z2-7]{55}$ ]]; then
-            echo "ERROR: MAINNET_WATCHER_ADDRESS is not a valid Stellar strkey (must start with C or G, 56 chars)" >&2
-            exit 1
-          fi
-          OUTPUT=$(bash scripts/deploy.sh --network mainnet --yes --watcher "$MAINNET_WATCHER_ADDRESS" \
+          WATCHER_ARGS=()
+          for entry in $MAINNET_WATCHER_LIST; do
+            WATCHER_ARGS+=(--watcher "$entry")
+          done
+          OUTPUT=$(bash scripts/deploy.sh --network mainnet --yes "${WATCHER_ARGS[@]}" \
             --per-owner-alert-limit "${{ vars.MAINNET_PER_OWNER_ALERT_LIMIT }}" \
             --per-contract-alert-limit "${{ vars.MAINNET_PER_CONTRACT_ALERT_LIMIT }}" \
             --global-alert-limit "${{ vars.MAINNET_GLOBAL_ALERT_LIMIT }}" \

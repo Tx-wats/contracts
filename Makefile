@@ -25,7 +25,8 @@ shellcheck:
 	shellcheck -x scripts/*.sh scripts/lib/*.sh
 
 deploy-testnet:
-	bash scripts/deploy.sh
+	stellar keys address watcher >/dev/null 2>&1 || stellar keys generate watcher --network testnet
+	bash scripts/deploy.sh --watcher "$$(stellar keys address watcher)"
 
 # Verify a deployed contract against local build.
 # Usage: CONTRACT=alert-registry CONTRACT_ID=CXXX... [NETWORK=testnet] make verify
@@ -113,6 +114,7 @@ e2e-run:
 	stellar network add local --rpc-url $(E2E_RPC_URL) --network-passphrase "$(E2E_PASSPHRASE)"
 	stellar keys generate deployer --network local --overwrite
 	curl -s "http://localhost:8000/friendbot?addr=$$(stellar keys address deployer)" >/dev/null
+	stellar keys generate watcher-node --network local --overwrite
 	NETWORK=local RPC_URL=$(E2E_RPC_URL) NETWORK_PASSPHRASE="$(E2E_PASSPHRASE)" \
 		FRIENDBOT_URL=http://localhost:8000/friendbot STELLAR_IDENTITY=deployer IDENTITY=deployer \
-		bash scripts/deploy.sh --watcher "$$(stellar keys address deployer)"
+		bash scripts/deploy.sh --watcher "$$(stellar keys address watcher-node)"

@@ -75,6 +75,15 @@ When the liveness check fails or an SDF testnet reset occurs, follow these steps
 ### Step 0: Confirm the Failure Is a Reset
 Open the failed workflow run and check the cause before redeploying. An RPC outage (a failed `getHealth` or a request error) is transient: re-run the workflow with `workflow_dispatch`, or run `./scripts/check-testnet-deployments.sh`, once the RPC recovers. Continue only if the check reports a contract instance as missing. If an instance is only archived, restore its TTL instead of redeploying.
 
+### Deployer/admin vs. watcher roles
+
+Deploys involve two independent roles:
+
+- The **deployer/admin identity** (`deployer`, provisioned from `TESTNET_DEPLOYER_SECRET` on testnet and `MAINNET_DEPLOYER_SECRET` on mainnet) signs deployments and upgrades. Its address becomes the admin of both contracts, so it owns the administrative rights: running `scripts/upgrade.sh` and managing the watcher list.
+- **Watcher addresses** are the off-chain polling/delivery nodes registered in `WatcherRegistry`. They hold no administrative rights; the registry only records which accounts may deliver alerts for the contracts in their scope.
+
+Watchers are configured independently of the deployer so the admin identity is never the sole authorized watcher. The deploy workflows read the `TESTNET_WATCHER_ADDRESSES` and `MAINNET_WATCHER_ADDRESSES` repository variables, and manual deploys pass watcher addresses via `--watcher`. See [`docs/watcher-registry.md`](watcher-registry.md) for the watcher-side duties.
+
 ### Step 1: Fund Deployer Account
 Ensure your Stellar deployer key is funded on testnet via Friendbot:
 
@@ -93,7 +102,7 @@ Run the deployment script:
 bash scripts/deploy.sh --watcher <WATCHER_ADDRESS>
 ```
 
-`--watcher` is repeatable. Gating (the default) requires at least one: `set_watcher_registry` rejects a registry with no watchers, so the script fails early if none are given. Pass `--no-gating` to deploy without gating. On mainnet the script asks for confirmation unless `--yes` is passed.
+`--watcher` is repeatable and takes a Stellar account address (`G...`, 56 characters), never a contract ID. Gating (the default) requires at least one: `set_watcher_registry` rejects a registry with no watchers, so the script fails early if none are given. Pass `--no-gating` to deploy without gating. On mainnet the script asks for confirmation unless `--yes` is passed.
 
 This will:
 - Compile `alert-registry` and `watcher-registry` to optimized `wasm32-unknown-unknown` binaries using single-crate `--locked` builds.
@@ -145,6 +154,13 @@ git push
    ```
 2. Update the contract addresses in `stellar-txwatch-core` and `stellar-txwatch-web` environment configs (`.env` / configuration constants).
 
+### Automated Testnet Deploys
+
+Tag pushes trigger [`.github/workflows/deploy-testnet.yml`](../.github/workflows/deploy-testnet.yml), which:
+
+- Provisions the deployer identity from the `TESTNET_DEPLOYER_SECRET` repository secret. When that secret is unset, the workflow generates an ephemeral `deployer` identity for the run and logs that it is doing so; administrative rights over that deployment are then lost with the runner.
+- Reads the `TESTNET_WATCHER_ADDRESSES` repository variable and registers each entry as a watcher. Entries are Stellar account addresses separated by newlines, commas and/or whitespace, and each must match `^G[A-Z2-7]{55}$`; the workflow fails with the offending entry named when one does not. An empty variable fails the workflow, because `scripts/deploy.sh` gating requires at least one watcher.
+
 ---
 
 ## 5. Mainnet Deployments
@@ -155,16 +171,23 @@ Mainnet contracts are permanent and do not reset. Follow the release procedure o
 
 Production mainnet deployments via the automated workflow ([`.github/workflows/deploy-mainnet.yml`](../.github/workflows/deploy-mainnet.yml)) run under the protected GitHub environment **`mainnet-production`**.
 
-The following secret must be configured in repository settings:
+The following secrets must be configured in repository settings:
 
 | Secret Name | Scope / Environment | Description |
 |---|---|---|
 | `MAINNET_DEPLOYER_SECRET` | `mainnet-production` | Secret Stellar private key (starts with `S...`) for the production deployer account. |
+| `MAINNET_RPC_URL` | `mainnet-production` | Soroban RPC endpoint for the public network (there is no public default RPC on mainnet). The deploy step fails with a message naming this secret when it is unset. |
 
 The workflow provisions this key securely into the runner's Stellar keystore before execution:
 ```bash
 stellar keys add deployer --secret-key <<< "$MAINNET_DEPLOYER_SECRET"
 ```
+
+### Mainnet Watcher Configuration
+
+The workflow registers watchers from the `MAINNET_WATCHER_ADDRESSES` repository variable, using the same separators (newlines, commas and/or whitespace) and the same `^G[A-Z2-7]{55}$` validation as `TESTNET_WATCHER_ADDRESSES`. Every malformed entry fails the workflow with the offending entry named, and an empty configuration fails before any XLM is spent.
+
+When `MAINNET_WATCHER_ADDRESSES` is empty the workflow falls back to the legacy single-address `MAINNET_WATCHER_ADDRESS` variable, validated the same way, so existing repository configuration keeps working. Each validated entry is forwarded to `scripts/deploy.sh` as a repeated `--watcher` argument, keeping the admin identity out of the watcher list.
 
 ### Upgrades on Mainnet
 

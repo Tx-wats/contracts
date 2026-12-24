@@ -35,8 +35,10 @@ jobs:
           toolchain: ${{ steps.rust.outputs.channel }}
           targets: wasm32-unknown-unknown
 
+      # Issue #795 — Resolve the committed Cargo.lock so the smoke job checks
+      # the same dependency graph as PR CI.
       - name: cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
 
       - name: Open or update "main is broken" issue
         if: failure()
@@ -45,7 +47,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="main is broken"
-          body="\`cargo check --workspace --all-targets\` failed on \`main\` at ${GITHUB_SHA}. See the [workflow run](${RUN_URL})."
+          body="\`cargo check --workspace --all-targets --locked\` failed on \`main\` at ${GITHUB_SHA}. See the [workflow run](${RUN_URL})."
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title \
             --jq "map(select(.title == \"$title\")) | .[0].number // empty")
           if [ -n "$number" ]; then

@@ -93,6 +93,11 @@ jobs:
           ADMIN_ADDR=$(stellar keys address deployer)
           echo "admin=$ADMIN_ADDR"
           curl -s "http://localhost:8000/friendbot?addr=${ADMIN_ADDR}" > /dev/null
+          # Issue #794 — dedicated watcher identity so the deployer/admin
+          # address is never the sole registered watcher.
+          stellar keys generate watcher-node --network local
+          WATCHER_ADDR=$(stellar keys address watcher-node)
+          echo "watcher=$WATCHER_ADDR"
 
       - name: Deploy alert registry to local quickstart
         id: deploy
@@ -105,7 +110,7 @@ jobs:
           IDENTITY: deployer
         run: |
           set -o pipefail
-          bash scripts/deploy.sh --watcher "$(stellar keys address deployer)"
+          bash scripts/deploy.sh --watcher "$(stellar keys address watcher-node)"
 
       - name: Install Node + run bindings e2e
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
