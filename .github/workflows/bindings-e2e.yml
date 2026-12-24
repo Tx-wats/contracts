@@ -122,6 +122,7 @@ jobs:
         working-directory: bindings/alert-registry
         env:
           SOROBAN_RPC_URL: http://localhost:8000/soroban-rpc
+          SOROBAN_NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
           SOROBAN_CONTRACT_ID: ${{ steps.deploy.outputs.alert_id }}
         run: |
           # Fail rather than let the suite skip silently (same gate as e2e.test.ts).

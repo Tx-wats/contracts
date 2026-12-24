@@ -15,10 +15,17 @@ import { createHash } from "node:crypto";
 // via the SOROBAN_ENV environment (or the deploy step captures it).
 
 const rpcUrl = process.env.SOROBAN_RPC_URL || process.env.SOROBAN_ENV_RPC_URL;
+// A custom RPC (e.g. a local quickstart) must come with its own passphrase:
+// falling back to testnet would sign transactions for the wrong network.
 const networkPassphrase =
   process.env.SOROBAN_NETWORK_PASSPHRASE ||
   process.env.SOROBAN_ENV_NETWORK_PASSPHRASE ||
-  networks.testnet.networkPassphrase;
+  (rpcUrl ? undefined : networks.testnet.networkPassphrase);
+if (rpcUrl && !networkPassphrase) {
+  throw new Error(
+    "SOROBAN_NETWORK_PASSPHRASE must be set when SOROBAN_RPC_URL is set",
+  );
+}
 const secretKey = process.env.SOROBAN_SECRET_KEY;
 const contractId = process.env.SOROBAN_CONTRACT_ID;
 
