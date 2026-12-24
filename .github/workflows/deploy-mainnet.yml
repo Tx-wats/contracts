@@ -122,7 +122,12 @@ jobs:
             echo "ERROR: MAINNET_WATCHER_ADDRESS is not a valid Stellar strkey (must start with C or G, 56 chars)" >&2
             exit 1
           fi
-          OUTPUT=$(bash scripts/deploy.sh --network mainnet --yes --watcher "$MAINNET_WATCHER_ADDRESS" 2>&1)
+          OUTPUT=$(bash scripts/deploy.sh --network mainnet --yes --watcher "$MAINNET_WATCHER_ADDRESS" \
+            --per-owner-alert-limit "${{ vars.MAINNET_PER_OWNER_ALERT_LIMIT }}" \
+            --per-contract-alert-limit "${{ vars.MAINNET_PER_CONTRACT_ALERT_LIMIT }}" \
+            --global-alert-limit "${{ vars.MAINNET_GLOBAL_ALERT_LIMIT }}" \
+            --guardian "${{ vars.MAINNET_GUARDIAN_ADDRESS }}" \
+            --timelock-delay "${{ vars.MAINNET_TIMELOCK_DELAY_LEDGERS }}" 2>&1)
           echo "$OUTPUT"
           python3 scripts/deployment_outputs.py <<< "$OUTPUT" >> "$GITHUB_OUTPUT"
 

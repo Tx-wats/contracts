@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # scripts/deploy.sh — Deploy both contracts to Stellar (testnet or mainnet)
 # Usage: ./scripts/deploy.sh [--network testnet|mainnet] [--watcher <address>]... [--no-gating] [--yes] [--resume]
-#        NETWORK=mainnet ./scripts/deploy.sh --watcher G...
+#          [--config <file>] [production setting flags]
+#        NETWORK=mainnet ./scripts/deploy.sh --watcher G... --config scripts/production.env
 # Gating (the default) needs at least one --watcher: set_watcher_registry
 # rejects a registry with no watchers. Mainnet prompts unless --yes is given.
 # Progress is saved to .deploy-state/<network>.env after each contract deploy
@@ -9,13 +10,134 @@
 # the saved contract IDs and skip completed steps. Without --resume, a run is
 # refused while an unfinished state file exists, so contracts are not
 # deployed twice. Delete the state file to abandon it and start over.
+#
+# Production settings (applied after deploy, then read back and verified):
+#   --per-owner-alert-limit <n>          AlertRegistry per-owner limit (0 = unlimited)
+#   --per-contract-alert-limit <n>       AlertRegistry per-contract limit (0 = unlimited)
+#   --global-alert-limit <n>             AlertRegistry registry-wide limit (0 = unlimited)
+#   --guardian <G...>                    Guardian for both registries (may pause, never unpause)
+#   --timelock-delay <ledgers>           WatcherRegistry admin-action timelock delay
+#   --config <file>                      KEY=VALUE file (see scripts/production.env.example);
+#                                        command-line flags override values in the file
+#   --allow-missing-production-settings  Let a mainnet deploy proceed without the settings above
+#
+# Mainnet refuses to deploy unless every setting above is provided, with the
+# limits and timelock delay greater than 0, unless --allow-missing-production-settings is given.
 set -euo pipefail
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-parse_args "$@"
+# WatcherRegistry's MAX_TIMELOCK_DELAY (contracts/watcher-registry/src/lib.rs).
+MAX_TIMELOCK_DELAY_LEDGERS=518400
+
+PER_OWNER_LIMIT=""
+PER_CONTRACT_LIMIT=""
+GLOBAL_LIMIT=""
+GUARDIAN_ADDRESS=""
+TIMELOCK_DELAY=""
+CONFIG_FILE=""
+ALLOW_MISSING_SETTINGS=false
+
+# Pull out the deploy-only flags; the rest go to parse_args.
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --per-owner-alert-limit)            PER_OWNER_LIMIT="${2:?--per-owner-alert-limit needs a value}";       shift 2 ;;
+    --per-contract-alert-limit)         PER_CONTRACT_LIMIT="${2:?--per-contract-alert-limit needs a value}"; shift 2 ;;
+    --global-alert-limit)               GLOBAL_LIMIT="${2:?--global-alert-limit needs a value}";             shift 2 ;;
+    --guardian)                         GUARDIAN_ADDRESS="${2:?--guardian needs a value}";                   shift 2 ;;
+    --timelock-delay)                   TIMELOCK_DELAY="${2:?--timelock-delay needs a value}";               shift 2 ;;
+    --config)                           CONFIG_FILE="${2:?--config needs a value}";                          shift 2 ;;
+    --allow-missing-production-settings) ALLOW_MISSING_SETTINGS=true;                                        shift 1 ;;
+    *) ARGS+=("$1"); shift 1 ;;
+  esac
+done
+
+parse_args ${ARGS[@]+"${ARGS[@]}"}
 resolve_network
+
+# Read KEY=VALUE lines from $CONFIG_FILE. Values already set by a flag are kept.
+load_production_config() {
+  local file="$1" line key value
+  if [[ ! -f "$file" ]]; then
+    echo "Error: config file not found: $file" >&2
+    exit 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    if [[ -z "${line//[[:space:]]/}" ]]; then
+      continue
+    fi
+    if [[ "$line" != *=* ]]; then
+      echo "Error: malformed line in $file (expected KEY=VALUE): $line" >&2
+      exit 1
+    fi
+    key="${line%%=*}"
+    key="${key//[[:space:]]/}"
+    value="${line#*=}"
+    value="${value//[[:space:]]/}"
+    case "$key" in
+      PER_OWNER_ALERT_LIMIT)    if [[ -z "$PER_OWNER_LIMIT" ]];    then PER_OWNER_LIMIT="$value"; fi ;;
+      PER_CONTRACT_ALERT_LIMIT) if [[ -z "$PER_CONTRACT_LIMIT" ]]; then PER_CONTRACT_LIMIT="$value"; fi ;;
+      GLOBAL_ALERT_LIMIT)       if [[ -z "$GLOBAL_LIMIT" ]];       then GLOBAL_LIMIT="$value"; fi ;;
+      GUARDIAN)                 if [[ -z "$GUARDIAN_ADDRESS" ]];   then GUARDIAN_ADDRESS="$value"; fi ;;
+      TIMELOCK_DELAY_LEDGERS)   if [[ -z "$TIMELOCK_DELAY" ]];     then TIMELOCK_DELAY="$value"; fi ;;
+      *)
+        echo "Error: unknown setting in $file: $key" >&2
+        exit 1
+        ;;
+    esac
+  done < "$file"
+}
+
+if [[ -n "$CONFIG_FILE" ]]; then
+  load_production_config "$CONFIG_FILE"
+fi
+
+# Exit unless $1 (the flag name) is a u32-sized integer in $2 (value) and <= $3 (max).
+check_uint() {
+  if [[ "$2" =~ ^[0-9]+$ ]] && (( 10#$2 <= $3 )); then
+    return 0
+  fi
+  echo "Error: $1 must be an integer from 0 to $3 (got '$2')" >&2
+  exit 1
+}
+
+if [[ -n "$PER_OWNER_LIMIT" ]];    then check_uint "--per-owner-alert-limit" "$PER_OWNER_LIMIT" 4294967295; fi
+if [[ -n "$PER_CONTRACT_LIMIT" ]]; then check_uint "--per-contract-alert-limit" "$PER_CONTRACT_LIMIT" 4294967295; fi
+if [[ -n "$GLOBAL_LIMIT" ]];       then check_uint "--global-alert-limit" "$GLOBAL_LIMIT" 4294967295; fi
+if [[ -n "$TIMELOCK_DELAY" ]];     then check_uint "--timelock-delay" "$TIMELOCK_DELAY" "$MAX_TIMELOCK_DELAY_LEDGERS"; fi
+if [[ -n "$GUARDIAN_ADDRESS" ]] && ! [[ "$GUARDIAN_ADDRESS" =~ ^G[A-Z2-7]{55}$ ]]; then
+  echo "Error: --guardian must be a Stellar account address (G...)" >&2
+  exit 1
+fi
+
+if [[ "$NETWORK" == "mainnet" ]]; then
+  missing=()
+  if [[ -z "$PER_OWNER_LIMIT" ]] || (( 10#${PER_OWNER_LIMIT:-0} == 0 )); then
+    missing+=("--per-owner-alert-limit")
+  fi
+  if [[ -z "$PER_CONTRACT_LIMIT" ]] || (( 10#${PER_CONTRACT_LIMIT:-0} == 0 )); then
+    missing+=("--per-contract-alert-limit")
+  fi
+  if [[ -z "$GLOBAL_LIMIT" ]] || (( 10#${GLOBAL_LIMIT:-0} == 0 )); then
+    missing+=("--global-alert-limit")
+  fi
+  if [[ -z "$GUARDIAN_ADDRESS" ]]; then
+    missing+=("--guardian")
+  fi
+  if [[ -z "$TIMELOCK_DELAY" ]] || (( 10#${TIMELOCK_DELAY:-0} == 0 )); then
+    missing+=("--timelock-delay")
+  fi
+  if (( ${#missing[@]} > 0 )); then
+    if [[ "$ALLOW_MISSING_SETTINGS" != true ]]; then
+      echo "Error: mainnet deploy needs production settings: ${missing[*]} (or pass --allow-missing-production-settings)" >&2
+      exit 1
+    fi
+    echo "WARNING: mainnet deploy without production settings: ${missing[*]}" >&2
+  fi
+fi
 
 if [ "$NO_GATING" != true ] && [ ${#WATCHERS[@]} -eq 0 ]; then
   echo "Error: watcher gating needs at least one --watcher <address> (or pass --no-gating)" >&2
@@ -45,8 +167,22 @@ save_state() {
   mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
+# Run a contract function as the deployer: invoke_on <contract-id> <function> [args...]
+invoke_on() {
+  local id="$1"
+  shift
+  stellar contract invoke \
+    --id "$id" \
+    --source "$IDENTITY" \
+    --network "$NETWORK" \
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$NETWORK_PASSPHRASE" \
+    -- "$@"
+}
+
 echo "==> Network: $NETWORK"
-confirm_mainnet "Deploying AlertRegistry and WatcherRegistry" "Identity: $IDENTITY"
+confirm_mainnet "Deploying AlertRegistry and WatcherRegistry" "Identity: $IDENTITY" \
+  "Production: per-owner=${PER_OWNER_LIMIT:-unset} per-contract=${PER_CONTRACT_LIMIT:-unset} global=${GLOBAL_LIMIT:-unset} timelock=${TIMELOCK_DELAY:-unset} guardian=${GUARDIAN_ADDRESS:-unset}"
 echo "==> Checking Stellar CLI..."
 stellar --version
 
@@ -158,6 +294,24 @@ else
   fi
 fi
 
+echo "==> Applying production settings..."
+if [[ -n "$PER_OWNER_LIMIT" ]]; then
+  invoke_on "$ALERT_ID" set_per_owner_alert_limit --admin "$ADMIN_ADDRESS" --limit "$PER_OWNER_LIMIT"
+fi
+if [[ -n "$PER_CONTRACT_LIMIT" ]]; then
+  invoke_on "$ALERT_ID" set_per_contract_alert_limit --admin "$ADMIN_ADDRESS" --limit "$PER_CONTRACT_LIMIT"
+fi
+if [[ -n "$GLOBAL_LIMIT" ]]; then
+  invoke_on "$ALERT_ID" set_global_alert_limit --admin "$ADMIN_ADDRESS" --limit "$GLOBAL_LIMIT"
+fi
+if [[ -n "$GUARDIAN_ADDRESS" ]]; then
+  invoke_on "$ALERT_ID" set_guardian --admin "$ADMIN_ADDRESS" --guardian "$GUARDIAN_ADDRESS"
+  invoke_on "$WATCHER_ID" set_guardian --admin "$ADMIN_ADDRESS" --guardian "$GUARDIAN_ADDRESS"
+fi
+if [[ -n "$TIMELOCK_DELAY" ]]; then
+  invoke_on "$WATCHER_ID" set_timelock_delay --caller "$ADMIN_ADDRESS" --delay_ledgers "$TIMELOCK_DELAY"
+fi
+
 ALERT_HASH=$(sha256sum "$ALERT_WASM" | awk '{print $1}')
 WATCHER_HASH=$(sha256sum "$WATCHER_WASM" | awk '{print $1}')
 
@@ -217,6 +371,51 @@ fi
 
 STATE_COMPLETE=true
 save_state
+
+# Read back each production setting that was supplied and fail on mismatch.
+check_setting() {
+  if [[ "$2" != "$3" ]]; then
+    echo "Error: $1 verification failed (expected $2, got $3)" >&2
+    exit 1
+  fi
+  echo "    $1: $3"
+}
+
+if [[ -n "$PER_OWNER_LIMIT" || -n "$PER_CONTRACT_LIMIT" || -n "$GLOBAL_LIMIT" || -n "$GUARDIAN_ADDRESS" || -n "$TIMELOCK_DELAY" ]]; then
+  echo ""
+  echo "==> Verifying production settings:"
+fi
+if [[ -n "$PER_OWNER_LIMIT" ]]; then
+  VALUE=$(invoke_on "$ALERT_ID" get_per_owner_alert_limit | tr -d '"[:space:]')
+  check_setting "Per-owner alert limit" "$PER_OWNER_LIMIT" "$VALUE"
+fi
+if [[ -n "$PER_CONTRACT_LIMIT" ]]; then
+  VALUE=$(invoke_on "$ALERT_ID" get_per_contract_alert_limit | tr -d '"[:space:]')
+  check_setting "Per-contract alert limit" "$PER_CONTRACT_LIMIT" "$VALUE"
+fi
+if [[ -n "$GLOBAL_LIMIT" ]]; then
+  VALUE=$(invoke_on "$ALERT_ID" get_global_alert_limit | tr -d '"[:space:]')
+  check_setting "Global alert limit" "$GLOBAL_LIMIT" "$VALUE"
+fi
+if [[ -n "$GUARDIAN_ADDRESS" ]]; then
+  # Option<Address> may print as the bare address or wrapped; match containment.
+  VALUE=$(invoke_on "$ALERT_ID" get_guardian | tr -d '"[:space:]')
+  if [[ "$VALUE" != *"$GUARDIAN_ADDRESS"* ]]; then
+    echo "Error: AlertRegistry guardian verification failed (expected $GUARDIAN_ADDRESS, got $VALUE)" >&2
+    exit 1
+  fi
+  echo "    AlertRegistry guardian: $GUARDIAN_ADDRESS"
+  VALUE=$(invoke_on "$WATCHER_ID" get_guardian | tr -d '"[:space:]')
+  if [[ "$VALUE" != *"$GUARDIAN_ADDRESS"* ]]; then
+    echo "Error: WatcherRegistry guardian verification failed (expected $GUARDIAN_ADDRESS, got $VALUE)" >&2
+    exit 1
+  fi
+  echo "    WatcherRegistry guardian: $GUARDIAN_ADDRESS"
+fi
+if [[ -n "$TIMELOCK_DELAY" ]]; then
+  VALUE=$(invoke_on "$WATCHER_ID" get_timelock_delay | tr -d '"[:space:]')
+  check_setting "Timelock delay (ledgers)" "$TIMELOCK_DELAY" "$VALUE"
+fi
 
 echo ""
 echo "==> Update DEPLOYMENTS.md with the addresses and hashes above."
