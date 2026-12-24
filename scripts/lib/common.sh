@@ -6,7 +6,8 @@
 # shellcheck disable=SC2034  # read by the scripts that source this file
 ALL_CONTRACTS=(alert-registry watcher-registry)
 
-WASM_DIR="target/wasm32-unknown-unknown/release"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WASM_DIR="${REPO_ROOT}/target/wasm32-unknown-unknown/release"
 
 # Parse the flags common to the scripts, setting NETWORK, CONTRACT and
 # CONTRACT_ID. NETWORK defaults to $NETWORK or testnet. Exits on unknown flags.
@@ -136,7 +137,7 @@ build_contract() {
   done
 
   echo "==> Building ${crates[*]}..."
-  cargo build --release --target wasm32-unknown-unknown --locked "${pkg_args[@]}"
+  (cd "$REPO_ROOT" && cargo build --release --target wasm32-unknown-unknown --locked "${pkg_args[@]}")
 
   echo "==> Optimizing WASM for on-chain upload..."
   for c in "${crates[@]}"; do
