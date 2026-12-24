@@ -45,6 +45,7 @@ The `WatcherRegistry` contract stores a set of authorized watcher node addresses
 - **Front-running.** Because Stellar transactions are public before finalization, an observer could attempt to front-run an admin action, though the practical impact is low given the permissioned nature of the registry.
 - **Social engineering of the admin.** The contract cannot prevent an admin from being tricked into registering a malicious watcher address.
 - **Partial denial of service down to the minimum.** A malicious admin (or compromised key) can still remove watchers down to `MIN_WATCHERS`, degrading monitoring coverage even though the system cannot be fully halted via `remove_watcher`/`clear_all_watchers`.
+- **Confidentiality of registry state.** Watcher addresses, scopes, and `WatcherInfo` (`label`, `operator`) are stored on-ledger and readable by anyone through RPC. Watcher-gating in `AlertRegistry` restricts which callers can invoke its read functions; it does not hide this contract's storage. Do not put secrets, personal data, or internal identifiers in `label` or `operator`, and do not treat the watcher list as private.
 
 ---
 

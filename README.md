@@ -106,6 +106,8 @@ stellar contract invoke \
   --until_ledger 1234567
 ```
 
+> **Do not put secrets in labels or tags.** Labels and tags are stored on-ledger and readable by anyone over RPC, regardless of watcher-gating. Never use API keys, tokens, webhook URLs, internal hostnames, customer or account identifiers, or personal data. Use neutral names such as `treasury-monitor-1`, and keep the context in your own systems.
+
 **Tag an alert** (e.g. `prod`, `treasury`). Replaces all existing tags; pass `[]` to clear:
 
 ```bash
@@ -395,6 +397,8 @@ The alert-content reads (`get_alert`, `get_alert_active`, `get_alert_owner`,
 argument. It is always required, but it is only checked once an admin has
 enabled watcher-gating with `set_watcher_registry`; from then on `querier`
 must be a registered watcher or the call fails with `NotAWatcher`.
+
+> **Watcher-gating is not confidentiality.** It restricts which callers can invoke these read functions. It does not hide stored data: ledger entries are publicly readable through Soroban RPC (for example `getLedgerEntries`), and events are visible to every indexer. Treat every alert field as public. See [threat-model-alert-registry.md](docs/threat-model-alert-registry.md#what-the-contract-does-not-protect-against) for details.
 
 Every list getter (including `get_alerts_by_ids`, `get_alerts_modified_since`
 and `get_alerts_modified_since_ledger`) returns `Vec<(u64, AlertConfig)>`:
