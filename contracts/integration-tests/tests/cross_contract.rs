@@ -821,9 +821,21 @@ fn test_scoped_watcher_authorized_only_for_scoped_target() {
         1
     );
 
+    // Removing the last target restricts the watcher to none, not unrestricted.
     fixture
         .watcher_client
         .set_watcher_scope(&fixture.admin, &fixture.watcher, &vec![&fixture.env]);
+    assert!(!fixture
+        .watcher_client
+        .is_watcher_authorized_for(&fixture.watcher, &target));
+    assert!(fixture
+        .alert_client
+        .try_get_alerts_for_contract(&fixture.watcher, &target)
+        .is_err());
+
+    fixture
+        .watcher_client
+        .clear_watcher_scope(&fixture.admin, &fixture.watcher);
     assert!(fixture
         .watcher_client
         .is_watcher_authorized_for(&fixture.watcher, &other));

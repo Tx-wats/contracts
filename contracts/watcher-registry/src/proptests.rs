@@ -386,7 +386,7 @@ proptest! {
         client.set_watcher_scope(&admin, &watcher, &scopes);
 
         let stored = client.get_watcher_scope(&watcher);
-        prop_assert_eq!(stored, scopes);
+        prop_assert_eq!(stored, Some(scopes));
     }
 
     #[test]

@@ -110,7 +110,7 @@ fn roundtrip_watcher_scope() {
 
     let scope = vec![&env, target_a.clone()];
     client.set_watcher_scope(&admin, &watcher, &scope);
-    assert_eq!(client.get_watcher_scope(&watcher), scope);
+    assert_eq!(client.get_watcher_scope(&watcher), Some(scope));
     assert!(client.is_watcher_authorized_for(&watcher, &target_a));
     assert!(!client.is_watcher_authorized_for(&watcher, &target_b));
 }

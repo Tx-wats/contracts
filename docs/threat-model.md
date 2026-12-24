@@ -93,7 +93,9 @@ Each watcher has two optional, admin-written records, both keyed by watcher
 address and stored in instance storage:
 
 - **Scope** (`set_watcher_scope`, `DataKey::WatcherScope`): a list of target
-  contracts. An empty or absent scope means unrestricted. Only
+  contracts. An absent scope means unrestricted, a non-empty list restricts the
+  watcher to those targets, and an empty list restricts it to no targets.
+  `clear_watcher_scope` is the only way back to unrestricted. Only
   `is_watcher_authorized_for` reads it.
 - **Metadata** (`set_watcher_info`, `DataKey::WatcherInfo`): free-text `label`
   and `operator`. Informational only; it carries no authorization weight.
@@ -123,9 +125,9 @@ address and stored in instance storage:
 ### Operator guidance
 
 - After `replace_watcher`, call `set_watcher_scope` on the new address in the
-  same operation, and clear the old address's scope with an empty vector.
+  same operation, and clear the old address's scope with `clear_watcher_scope`.
 - After `remove_watcher`, clear the scope and metadata explicitly
-  (`set_watcher_scope` with an empty vector, `set_watcher_info` with `None`).
+  (`clear_watcher_scope`, `set_watcher_info` with `None`).
 - Do not rely on scope for isolation until #61 is fixed.
 
 ---

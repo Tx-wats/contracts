@@ -45,6 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WebhookHashMismatch` (38) and nothing is promoted. This is a breaking change to the
   `confirm_webhook` signature.
 
+### Fixed — watcher scopes no longer widen when emptied (#754)
+
+- `set_watcher_scope` with an empty list now restricts the watcher to **no** targets (`DataKey::WatcherScopeNone`). Previously it cleared the scope, so removing the last target granted global access.
+- New `clear_watcher_scope(admin, watcher)` is the only way to return a watcher to unrestricted access. It emits `("watcher", "unscoped")`.
+- `get_watcher_scope` returns `Option<Vec<Address>>`: `None` is unrestricted, `Some(empty)` is restricted to none.
+- Scope reads and deletes now use persistent storage, matching writes. Previously they used instance storage, so stored scopes were never read back.
+- No data rewrite is needed. Legacy empty `WatcherScope` entries remain unrestricted. Watchers whose scope was emptied before this release must be re-scoped if they should be restricted to none. See `docs/adr/0003-watcher-scopes.md`.
+
 ### Fixed — alert-registry error-code collisions
 
 ### Changed — alert-registry expiry reads are gated
@@ -95,6 +103,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_INDEX_ENTRIES` (4,096) IDs so each single `Vec<u64>` stays under the
   ledger entry size limit. Registrations, transfers and retargets past the cap
   fail with the new `ContractError::IndexFull` (code 40).
+- **Bulk activate/deactivate by tag (#742).** `set_alerts_active_by_tag(caller, tag, active, cursor)` toggles the caller's alerts that carry `tag`, examining at most `MAX_TAG_TOGGLES_PER_CALL` (50) index entries per call. It returns the cursor for the next call; a value at or beyond `get_alert_ids_by_tag(caller, tag).len()` means the walk is done. Only the caller's alerts are touched, and admin-suspended alerts are not reactivated.
 - **Alert tags.** `set_alert_tags(caller, config_id, tags)` lets the owner attach
   up to `MAX_TAGS_PER_ALERT` (8) tags to an alert, each 1 to `MAX_TAG_LEN` (32)
   bytes. `get_alert_tags(config_id)` returns them, or an empty vec if none were set.

@@ -230,9 +230,16 @@ pub enum DataKey {
     /// **persistent** storage.
     WatcherInfo(Address),
     /// Stores the optional `Vec<Address>` of target contracts a given
-    /// watcher is scoped to in **persistent** storage. Absent, or present
-    /// but empty, means unrestricted (authorized for every target).
+    /// watcher is scoped to in **persistent** storage. Absent means
+    /// unrestricted (authorized for every target). A present but empty
+    /// value is a legacy unrestricted encoding (see [`DataKey::WatcherScopeNone`]).
     WatcherScope(Address),
+    /// Marker in **persistent** storage: the watcher is restricted to no
+    /// targets at all. Written by [`WatcherRegistry::set_watcher_scope`] with
+    /// an empty `Vec`. Kept under its own key so "restricted to none" can
+    /// never be confused with the unrestricted state. Mutually exclusive
+    /// with a non-empty [`DataKey::WatcherScope`].
+    WatcherScopeNone(Address),
     /// Stores the optional guardian [`Address`] allowed to trip
     /// [`WatcherRegistry::pause`] without holding a full admin key.
     Guardian,
@@ -427,6 +434,11 @@ impl WatcherRegistry {
 
         let admins: Vec<Address> = vec![&env, admin.clone()];
         env.storage().instance().set(&DataKey::Admins, &admins);
+        if !env.storage().instance().has(&DataKey::SchemaVersion) {
+            env.storage()
+                .instance()
+                .set(&DataKey::SchemaVersion, &CURRENT_SCHEMA_VERSION);
+        }
 
         env.events()
             .publish((symbol_short!("admin"), symbol_short!("init")), (admin,));
@@ -633,7 +645,7 @@ impl WatcherRegistry {
         Self::assert_timelock_disabled(&env)?;
         Self::assert_not_paused(&env)?;
 
-        Self::do_transfer_admin(&env, new_admin);
+        Self::do_transfer_admin(&env, admin, new_admin);
 
         Ok(())
     }
@@ -677,7 +689,7 @@ impl WatcherRegistry {
             .instance()
             .remove(&DataKey::PendingAdminTransfer);
 
-        Self::do_transfer_admin(&env, new_admin);
+        Self::do_transfer_admin(&env, proposer, new_admin);
 
         Ok(())
     }
@@ -1084,13 +1096,14 @@ impl WatcherRegistry {
     /// Check whether `watcher` is authorized for a specific `target` contract.
     ///
     /// Watchers have an optional scope set (see [`WatcherRegistry::set_watcher_scope`]). An
-    /// unscoped watcher (no scope set, or an empty scope) is authorized for
-    /// every target, preserving today's behavior for existing deployments.
-    /// A watcher with a non-empty scope is authorized only for the target
-    /// contracts listed in it. Callers that know the target they are
-    /// checking against (e.g. AlertRegistry's gated getters) should prefer
-    /// this over [`WatcherRegistry::is_watcher_authorized`] for multi-tenant
-    /// deployments.
+    /// unscoped watcher (no scope ever set, or cleared with
+    /// [`WatcherRegistry::clear_watcher_scope`]) is authorized for every
+    /// target. A watcher with a non-empty scope is authorized only for the
+    /// target contracts listed in it. A watcher restricted to no targets
+    /// (scope set to an empty `Vec`) is authorized for none. Callers that know
+    /// the target they are checking against (e.g. AlertRegistry's gated
+    /// getters) should prefer this over [`WatcherRegistry::is_watcher_authorized`]
+    /// for multi-tenant deployments.
     /// # Panics
     /// Panics if the contract's stored state is malformed or missing.
     #[must_use]
@@ -1098,10 +1111,9 @@ impl WatcherRegistry {
         if !Self::is_watcher_authorized(env.clone(), watcher.clone()) {
             return false;
         }
-        let scope = Self::load_watcher_scope(&env, &watcher);
-        if scope.is_empty() {
+        let Some(scope) = Self::load_watcher_scope(&env, &watcher) else {
             return true;
-        }
+        };
         for i in 0..scope.len() {
             if scope.get(i).unwrap() == target {
                 return true;
@@ -1110,13 +1122,13 @@ impl WatcherRegistry {
         false
     }
 
-    /// Set (or clear, with an empty `Vec`) the scope set of target contracts
-    /// `watcher` is restricted to (admin-only).
+    /// Restrict `watcher` to the target contracts in `scope` (admin-only).
     ///
-    /// An empty scope (the default) means unrestricted — the watcher is
-    /// authorized for every target, as before this feature existed. A
-    /// non-empty scope restricts [`WatcherRegistry::is_watcher_authorized_for`] to
-    /// return `true` only for the listed targets.
+    /// A non-empty `scope` restricts [`WatcherRegistry::is_watcher_authorized_for`]
+    /// to return `true` only for the listed targets. An empty `scope` restricts
+    /// the watcher to **no** targets, so removing the last target from a scope
+    /// never widens access. To return a watcher to unrestricted access, call
+    /// [`WatcherRegistry::clear_watcher_scope`].
     ///
     /// `watcher` must be currently registered, and `scope` is capped at
     /// [`MAX_SCOPE_LEN`] entries. The scope is stored in persistent storage
@@ -1152,11 +1164,21 @@ impl WatcherRegistry {
             return Err(ContractError::ScopeTooLong);
         }
 
-        let key = DataKey::WatcherScope(watcher.clone());
-        env.storage().persistent().set(&key, &scope);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, DEFAULT_TTL, MAX_TTL);
+        let scope_key = DataKey::WatcherScope(watcher.clone());
+        let none_key = DataKey::WatcherScopeNone(watcher.clone());
+        if scope.is_empty() {
+            env.storage().persistent().remove(&scope_key);
+            env.storage().persistent().set(&none_key, &true);
+            env.storage()
+                .persistent()
+                .extend_ttl(&none_key, DEFAULT_TTL, MAX_TTL);
+        } else {
+            env.storage().persistent().remove(&none_key);
+            env.storage().persistent().set(&scope_key, &scope);
+            env.storage()
+                .persistent()
+                .extend_ttl(&scope_key, DEFAULT_TTL, MAX_TTL);
+        }
 
         env.events().publish(
             (symbol_short!("watcher"), symbol_short!("scope")),
@@ -1166,11 +1188,55 @@ impl WatcherRegistry {
         Ok(())
     }
 
-    /// Get the scope set configured for `watcher` via [`WatcherRegistry::set_watcher_scope`].
+    /// Remove any scope set for `watcher`, returning it to unrestricted access
+    /// (admin-only). This is the only path back to unrestricted once a scope
+    /// has been set, including a scope restricted to no targets.
     ///
-    /// Returns an empty `Vec` (meaning unrestricted) if no scope has been set.
+    /// `watcher` must be currently registered.
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `admin`, who must be an
+    /// existing admin.
+    /// # Errors
+    /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
+    /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
+    /// Returns [`ContractError::Paused`] if the registry is paused.
+    /// Returns [`ContractError::WatcherNotFound`] if `watcher` is not registered.
+    /// # Events
+    /// Emits `("watcher", "unscoped")` with data `(watcher: Address,)`.
+    pub fn clear_watcher_scope(
+        env: Env,
+        admin: Address,
+        watcher: Address,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+        Self::assert_not_paused(&env)?;
+
+        if !Self::is_watcher_authorized(env.clone(), watcher.clone()) {
+            return Err(ContractError::WatcherNotFound);
+        }
+
+        env.storage()
+            .persistent()
+            .remove(&DataKey::WatcherScope(watcher.clone()));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::WatcherScopeNone(watcher.clone()));
+
+        env.events()
+            .publish((symbol_short!("watcher"), symbol_short!("unscoped")), (watcher,));
+
+        Ok(())
+    }
+
+    /// Get the scope configured for `watcher` via [`WatcherRegistry::set_watcher_scope`].
+    ///
+    /// Returns `None` if the watcher is unrestricted, `Some(targets)` if it is
+    /// restricted to `targets`, and `Some(empty)` if it is restricted to no
+    /// targets at all.
     #[must_use]
-    pub fn get_watcher_scope(env: Env, watcher: Address) -> Vec<Address> {
+    pub fn get_watcher_scope(env: Env, watcher: Address) -> Option<Vec<Address>> {
         Self::load_watcher_scope(&env, &watcher)
     }
 
@@ -1723,11 +1789,17 @@ impl WatcherRegistry {
                     .extend_ttl(&info_key, DEFAULT_TTL, MAX_TTL);
             }
 
-            let scope_key = DataKey::WatcherScope(watcher);
-            if env.storage().persistent().has(&scope_key) {
-                env.storage()
-                    .persistent()
-                    .extend_ttl(&scope_key, DEFAULT_TTL, MAX_TTL);
+            // `WatcherScopeNone` must be kept alive too: it is what marks a
+            // watcher as restricted to no targets (#754).
+            for scope_key in [
+                DataKey::WatcherScope(watcher.clone()),
+                DataKey::WatcherScopeNone(watcher),
+            ] {
+                if env.storage().persistent().has(&scope_key) {
+                    env.storage()
+                        .persistent()
+                        .extend_ttl(&scope_key, DEFAULT_TTL, MAX_TTL);
+                }
             }
         }
 
@@ -2021,7 +2093,7 @@ impl WatcherRegistry {
         match pending.action {
             AdminAction::AddAdmin(new_admin) => Self::do_add_admin(&env, &caller, new_admin)?,
             AdminAction::TransferAdmin(new_admin) => {
-                Self::do_transfer_admin(&env, new_admin);
+                Self::do_transfer_admin(&env, caller.clone(), new_admin);
             }
             AdminAction::SetTimelockDelay(delay) => {
                 if delay > MAX_TIMELOCK_DELAY {
@@ -2108,6 +2180,8 @@ impl WatcherRegistry {
     /// (per their `DataKey` doc comments), so they must be removed from the
     /// same tier — removing them from instance storage would silently leave
     /// the persistent entries in place for a re-registered watcher (#777).
+    /// Also deletes the [`DataKey::WatcherScopeNone`] marker, since a
+    /// restricted-to-none state must not survive into a re-registration.
     fn delete_watcher_metadata(env: &Env, watcher: &Address) {
         env.storage()
             .persistent()
@@ -2115,6 +2189,9 @@ impl WatcherRegistry {
         env.storage()
             .persistent()
             .remove(&DataKey::WatcherScope(watcher.clone()));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::WatcherScopeNone(watcher.clone()));
     }
 
     fn do_set_timelock_delay(env: &Env, caller: &Address, delay_ledgers: u32) {
@@ -2167,13 +2244,27 @@ impl WatcherRegistry {
     /// [`WatcherRegistry::transfer_admin`] or `execute_admin_action`'s
     /// `TransferAdmin` arm) would remain acceptable afterwards and could
     /// overturn the admin set this call just established.
-    fn do_transfer_admin(env: &Env, new_admin: Address) {
+    ///
+    /// Clears the guardian too, so the new admin set does not inherit a
+    /// guardian chosen by the previous (possibly compromised) keys. Emits
+    /// `("admin", "guardian")` with `None` when one was cleared, mirroring
+    /// `AlertRegistry`'s admin handover. `actor` is the address that authorized
+    /// the handover and is recorded in that event.
+    fn do_transfer_admin(env: &Env, actor: Address, new_admin: Address) {
         let old_admins = Self::load_admins(env);
         let new_admins: Vec<Address> = vec![env, new_admin.clone()];
         env.storage().instance().set(&DataKey::Admins, &new_admins);
         env.storage()
             .instance()
             .remove(&DataKey::PendingAdminTransfer);
+
+        if env.storage().instance().has(&DataKey::Guardian) {
+            env.storage().instance().remove(&DataKey::Guardian);
+            env.events().publish(
+                (symbol_short!("admin"), symbol_short!("guardian")),
+                (actor, Option::<Address>::None),
+            );
+        }
 
         env.events().publish(
             (symbol_short!("admin"), symbol_short!("transfer")),
@@ -2229,19 +2320,23 @@ impl WatcherRegistry {
             .unwrap_or_else(|| vec![env])
     }
 
-    /// Load the scope set configured for `watcher`, or an empty vec
-    /// (unrestricted) if none has been set.
+    /// Load the scope configured for `watcher`: `None` if unrestricted,
+    /// `Some(targets)` otherwise (`Some(empty)` means restricted to no targets).
     ///
-    /// [`WatcherRegistry::set_watcher_scope`] writes to **persistent**
-    /// storage; reading from instance storage here previously made this
-    /// always report "unrestricted" regardless of what was actually set,
-    /// silently defeating [`WatcherRegistry::is_watcher_authorized_for`]'s
-    /// per-contract scoping (#777).
-    fn load_watcher_scope(env: &Env, watcher: &Address) -> Vec<Address> {
+    /// A legacy empty [`DataKey::WatcherScope`] entry is treated as
+    /// unrestricted, so stored data needs no rewrite when this encoding ships.
+    fn load_watcher_scope(env: &Env, watcher: &Address) -> Option<Vec<Address>> {
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::WatcherScopeNone(watcher.clone()))
+        {
+            return Some(vec![env]);
+        }
         env.storage()
             .persistent()
-            .get(&DataKey::WatcherScope(watcher.clone()))
-            .unwrap_or_else(|| vec![env])
+            .get::<_, Vec<Address>>(&DataKey::WatcherScope(watcher.clone()))
+            .filter(|scope| !scope.is_empty())
     }
 
     /// Return `Ok(())` if the contract is not paused, `Err(Paused)` otherwise.
@@ -4122,7 +4217,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        let scope = client.get_watcher_scope(&watcher);
+        let scope = client.get_watcher_scope(&watcher).unwrap();
         assert_eq!(scope.len(), 1);
         assert_eq!(scope.get(0).unwrap(), target);
     }
@@ -4478,11 +4573,11 @@ mod tests {
         );
 
         client.remove_watcher(&admin, &w);
-        assert_eq!(client.get_watcher_scope(&w).len(), 0);
+        assert!(client.get_watcher_scope(&w).is_none());
         assert!(client.get_watcher_info(&w).is_none());
 
         client.register_watcher(&admin, &w);
-        assert_eq!(client.get_watcher_scope(&w).len(), 0);
+        assert!(client.get_watcher_scope(&w).is_none());
         assert!(client.get_watcher_info(&w).is_none());
     }
 
@@ -4509,7 +4604,7 @@ mod tests {
         client.clear_watchers_batch(&admin, &1);
 
         assert_eq!(client.get_watcher_count(), MIN_WATCHERS);
-        assert_eq!(client.get_watcher_scope(&w1).len(), 0);
+        assert!(client.get_watcher_scope(&w1).is_none());
         assert!(client.get_watcher_info(&w1).is_none());
     }
 
@@ -5437,7 +5532,7 @@ mod tests {
         // One ("watcher", "remove") event per removed watcher, not one for
         // the whole batch.
         assert_eq!(after - before, 2);
-        assert_eq!(client.get_watcher_scope(&w1).len(), 0);
+        assert!(client.get_watcher_scope(&w1).is_none());
         assert!(client.get_watcher_info(&w2).is_none());
     }
 

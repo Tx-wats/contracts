@@ -758,11 +758,27 @@ Emitted when a watcher's authorised scope is changed via `set_watcher_scope`.
 | Data | `(watcher: Address, caller: Address, scope: Vec<Address>)` |
 
 > `scope` is the full new set of contracts the watcher is authorised to
-> monitor. An empty vector means the watcher is unscoped (authorised for all
-> contracts). Indexers gating on watcher trust should re-evaluate the watcher
-> against this list.
+> monitor. An empty vector means the watcher is restricted to no contracts
+> (authorised for none). Indexers gating on watcher trust should re-evaluate the
+> watcher against this list.
 
 **Status:** ✅ implemented (`set_watcher_scope`)
+
+### `watcher.unscoped`
+
+Emitted when a watcher's scope is removed via `clear_watcher_scope`, returning
+it to unrestricted access.
+
+| Field | Value |
+|---|---|
+| Topic 0 | `Symbol("watcher")` |
+| Topic 1 | `Symbol("unscoped")` |
+| Data | `(watcher: Address)` |
+
+> Indexers should treat this as the only event that moves a watcher back to
+> unrestricted. A `watcher.scope` event with an empty vector never does.
+
+**Status:** ✅ implemented (`clear_watcher_scope`)
 
 ---
 
