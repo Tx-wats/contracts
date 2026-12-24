@@ -72,7 +72,7 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust + wasm32 target
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
           targets: wasm32-unknown-unknown
@@ -142,7 +142,7 @@ jobs:
 
       # Issue #290 — Include WASM hashes in PR body
       - name: Create Pull Request with updated DEPLOYMENTS.md
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           commit-message: "chore: update DEPLOYMENTS.md for mainnet deployment (${{ github.event.inputs.release_tag }})"
           branch: "deploy/mainnet-${{ github.event.inputs.release_tag }}"
