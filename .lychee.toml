@@ -2,7 +2,7 @@
 # Checks Markdown files for broken relative paths and #anchors.
 
 # Verify #fragments against headings in local Markdown files.
-include_fragments = true
+include_fragments = "anchor-only"
 
 # Skip build output and VCS metadata.
 exclude_path = [".git", "target", "node_modules"]

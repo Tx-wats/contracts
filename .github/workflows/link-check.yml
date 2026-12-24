@@ -30,6 +30,7 @@ jobs:
         with:
           args: --config .lychee.toml --offline .
           fail: true
+          lycheeVersion: v0.24.2
 
   external-links:
     name: Check external links
@@ -45,3 +46,4 @@ jobs:
         with:
           args: --config .lychee.toml .
           fail: true
+          lycheeVersion: v0.24.2
