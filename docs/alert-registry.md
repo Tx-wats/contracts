@@ -2,7 +2,7 @@
 
 Contract that stores alert configurations on-chain, keyed by contract address.
 
-Watcher scope enforcement is decided in [ADR 0003](adr/0003-watcher-scopes.md); the meaning of "active" is decided in [ADR 0002](adr/0002-alert-activity-model.md).
+Watcher scope enforcement is decided in [ADR 0003](adr/0003-watcher-scopes.md); the meaning of "active" is decided in [ADR 0002](adr/0002-alert-activity-model.md). For the TTL, snooze, expiry, suspension and transfer rules in one place, with renewal advice, see the [Alert Owner's Lifecycle Guide](alert-owner-lifecycle.md).
 
 ---
 
@@ -24,7 +24,7 @@ Watcher scope enforcement is decided in [ADR 0003](adr/0003-watcher-scopes.md); 
 | `pending_webhook_hash` | `Option<BytesN<32>>` | Pending webhook hash proposed via `propose_webhook`, not yet confirmed. `None` when no rotation is in progress. |
 | `revision` | `u32` | Optimistic-concurrency counter, incremented on each mutation. Checked by `update_alert_checked` and `set_alert_active_checked`. |
 
-> **Expiry:** an alert may also carry an optional expiry ledger, stored separately from `AlertConfig` (see [`get_alert_expiry`](#get_alert_expiry)). Once the current ledger passes it, the alert is treated as inactive by the active getters and sync results even though its stored `active` flag is still `true`.
+> **Expiry:** an alert may also carry an optional expiry ledger, stored separately from `AlertConfig` (see [`get_alert_expiry`](#get_alert_expiry)). Once the current ledger reaches it (`ledger >= active_until_ledger`), the alert is treated as inactive by the active getters and sync results even though its stored `active` flag is still `true`.
 
 ### `AlertInput`
 
@@ -156,7 +156,7 @@ Registers a new alert configuration for a target contract address.
 
 **Returns:** `u64` — the new config ID
 
-**Expiry:** when `active_until_ledger` is `Some(ledger)`, the alert is treated as inactive by the active getters and sync results once the current ledger sequence is greater than `ledger`. The stored `active` flag is left untouched, so the record is not archived or removed — it simply stops being reported as active. This is distinct from storage TTL, which archives the record entirely.
+**Expiry:** when `active_until_ledger` is `Some(ledger)`, the alert is treated as inactive by the active getters and sync results once the current ledger sequence is at or after `ledger`. The stored `active` flag is left untouched, so the record is not archived or removed — it simply stops being reported as active. This is distinct from storage TTL, which archives the record entirely.
 
 ---
 
@@ -192,7 +192,7 @@ Returns the optional expiry ledger stored for an alert, or `None` if the alert h
 
 **Returns:** `Option<u32>` — the ledger sequence after which the alert is treated as inactive.
 
-**Expiry semantics:** an alert is considered expired once the current ledger sequence is greater than its `active_until_ledger`. Expired alerts are reported as inactive (`false`) by [`get_alert_active`](#get_alert_active), excluded from [`get_active_alerts_for_contract`](#get_active_alerts_for_contract), and omitted from the sync results of [`get_alerts_modified_since`](#get_alerts_modified_since) and [`get_alerts_modified_since_ledger`](#get_alerts_modified_since_ledger). The underlying record and its `active` flag are not modified, so clearing the expiry (via `update_alert` with `active_until_ledger = None`) makes the alert active again if its stored flag is `true`.
+**Expiry semantics:** an alert is considered expired once the current ledger sequence is at or after its `active_until_ledger`. Expired alerts are reported as inactive (`false`) by [`get_alert_active`](#get_alert_active), excluded from [`get_active_alerts_for_contract`](#get_active_alerts_for_contract), and omitted from the sync results of [`get_alerts_modified_since`](#get_alerts_modified_since) and [`get_alerts_modified_since_ledger`](#get_alerts_modified_since_ledger). The underlying record and its `active` flag are not modified, so clearing the expiry (via `update_alert` with `active_until_ledger = None`) makes the alert active again if its stored flag is `true`.
 
 ### `set_alert_active`
 
@@ -1036,7 +1036,7 @@ Sets or clears the optional expiry ledger (`active_until_ledger`) of an alert wi
 
 Returns `true` when the alert has an expiry ledger and the current ledger sequence is at or past it. Returns `false` when no expiry is set, and also when the alert does not exist (no expiry is stored for it). Does not check the stored `active` flag and does not require auth.
 
-> **Boundary note:** this function returns `true` when `active_until_ledger == current ledger`. The expiry prose in [`register_alert`](#register_alert) and [`get_alert_expiry`](#get_alert_expiry) says an alert is expired once the current ledger is *greater than* `active_until_ledger`. The two differ by one ledger.
+> **Boundary:** an alert is expired from the ledger equal to `active_until_ledger` onward (`ledger >= active_until_ledger`). The expiry prose in [`register_alert`](#register_alert) and [`get_alert_expiry`](#get_alert_expiry) uses the same rule. For the full lifecycle, see [Alert Owner's Lifecycle Guide](alert-owner-lifecycle.md).
 
 **Parameters**
 
