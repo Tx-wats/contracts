@@ -55,5 +55,6 @@ mod tests {
         assert_eq!(ContractError::FullResyncRequired as u32, 37);
         assert_eq!(ContractError::IndexFull as u32, 40);
         assert_eq!(ContractError::InvalidAdminReason as u32, 41);
+        assert_eq!(ContractError::InvalidLabel as u32, 42);
     }
 }

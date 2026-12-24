@@ -7789,6 +7789,84 @@ fn test_set_and_get_alert_tags() {
     assert_eq!(client.get_alert_tags(&id).len(), 0);
 }
 
+// #730: get_alert_ids_by_tag_paginated walks the tag index in offset/limit windows.
+#[test]
+fn test_get_alert_ids_by_tag_paginated_windows() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let tag = str(&env, "prod");
+    let mut all = vec![&env];
+    for i in 0..3u32 {
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64c(&env, char::from(b'a' + i as u8)),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        client.set_alert_tags(&owner, &id, &vec![&env, tag.clone()]);
+        all.push_back(id);
+    }
+
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), all);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &0, &2), all.slice(0..2));
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &2, &2), all.slice(2..3));
+    // Boundary: offset exactly at the end, and past it, both return empty.
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &3, &2).len(), 0);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &u32::MAX, &2).len(), 0);
+    // Boundary: zero limit returns empty.
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &0, &0).len(), 0);
+    // Unknown tag yields an empty page.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&owner, &str(&env, "missing"), &0, &10)
+            .len(),
+        0
+    );
+}
+
+// #730: limit is clamped to MAX_PAGE_SIZE and the boundary page is exact.
+#[test]
+fn test_get_alert_ids_by_tag_paginated_caps_limit() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let tag = str(&env, "bulk");
+    for i in 0..=MAX_PAGE_SIZE {
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64c(&env, char::from(b'a' + (i % 26) as u8)),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        client.set_alert_tags(&owner, &id, &vec![&env, tag.clone()]);
+    }
+
+    // An unbounded limit is clamped to MAX_PAGE_SIZE.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&owner, &tag, &0, &u32::MAX)
+            .len(),
+        MAX_PAGE_SIZE
+    );
+    // The last existing slot is returned by the final page.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&owner, &tag, &MAX_PAGE_SIZE, &MAX_PAGE_SIZE)
+            .len(),
+        1
+    );
+    // Exactly MAX_PAGE_SIZE is accepted as a limit.
+    assert_eq!(
+        client
+            .get_alert_ids_by_tag_paginated(&owner, &tag, &0, &MAX_PAGE_SIZE)
+            .len(),
+        MAX_PAGE_SIZE
+    );
+}
+
 #[test]
 fn test_remove_alert_clears_tag_index() {
     let (env, _admin, client) = setup();
@@ -7927,6 +8005,69 @@ fn test_set_alert_tags_rejects_empty_or_overlong_tag() {
     let overlong = str_repeat(&env, 'x', (MAX_TAG_LEN + 1) as usize);
     let result = client.try_set_alert_tags(&owner, &id, &vec![&env, overlong]);
     assert_eq!(result, Err(Ok(ContractError::InvalidTag)));
+}
+
+// #739: labels get the same printable-ASCII restriction as tags.
+#[test]
+fn test_register_alert_rejects_control_and_non_ascii_label() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    for bad in ["tab\there", "new\nline", "nul\u{0}byte", "del\u{7f}", "naïve"] {
+        let result = client.try_register_alert(
+            &owner,
+            &target,
+            &str(&env, bad),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        assert_eq!(result, Err(Ok(ContractError::InvalidLabel)), "label {bad:?}");
+    }
+
+    // Printable ASCII boundaries (space and tilde) are accepted.
+    let ok = client.try_register_alert(
+        &owner,
+        &target,
+        &str(&env, " Alert ~1! "),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert!(ok.is_ok());
+}
+
+#[test]
+fn test_batch_register_alert_rejects_control_char_label() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let mut bad = alert_input(&env, &owner, &target, "A0");
+    bad.label = str(&env, "A\u{1}0");
+    bad.rules = vec![&env, str(&env, "rule:transfer")];
+    let inputs = vec![&env, bad];
+
+    let result = client.try_batch_register_alert(&inputs);
+    assert_eq!(result, Err(Ok(ContractError::InvalidLabel)));
+    assert_eq!(client.get_alert_count(), 0);
+}
+
+#[test]
+fn test_update_label_rejects_control_char_label() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let result = client.try_update_label(&owner, &id, &str(&env, "Renamed\n"));
+    assert_eq!(result, Err(Ok(ContractError::InvalidLabel)));
+    assert_eq!(client.get_alert(&id).unwrap().label, str(&env, "Alert"));
 }
 
 // ── #605: alert.snooze / alert.tags / alert.renew carry the caller ─────────

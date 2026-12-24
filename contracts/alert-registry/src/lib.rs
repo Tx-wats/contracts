@@ -488,6 +488,10 @@ pub enum ContractError {
     /// Returned by `deactivate_alert_by_admin` and `remove_alert_by_admin` when
     /// the reason code is `0` or above [`MAX_ADMIN_REASON_CODE`] (#738).
     InvalidAdminReason = 41,
+    /// Returned by `register_alert` (and so `batch_register_alert`) and
+    /// `update_label` when the label contains a byte outside printable ASCII
+    /// (control characters, DEL, or any non-ASCII UTF-8 byte).
+    InvalidLabel = 42,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -1233,7 +1237,11 @@ impl AlertRegistry {
     /// - `initialize`, the one-time admin bootstrap;
     /// - `upgrade`, so a hot-fix can be deployed during an incident;
     /// - `migrate`, so an in-progress schema migration can be completed
-    ///   during an incident (see [`AlertRegistry::migrate`]).
+    ///   during an incident (see [`AlertRegistry::migrate`]);
+    /// - `bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for`, so alerts
+    ///   stay live through a long pause. They change only storage TTLs, never
+    ///   alert content, and without them every unbumped alert would archive
+    ///   after [`DEFAULT_TTL`] (~24 hours).
     ///
     /// Either the **admin** or the configured **guardian** (see
     /// [`AlertRegistry::set_guardian`]) may call `pause`. Only the admin may
@@ -1820,6 +1828,7 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::EmptyLabel`] if `label` is empty.
     /// Returns [`ContractError::LabelTooLong`] if `label` exceeds 128 bytes.
+    /// Returns [`ContractError::InvalidLabel`] if `label` contains anything other than printable ASCII.
     /// Returns [`ContractError::OwnerAlertLimitExceeded`] if the owner is at the configured per-owner alert limit.
     /// Returns [`ContractError::ContractAlertLimitExceeded`] if the target contract is at the configured per-contract alert limit.
     /// Returns [`ContractError::GlobalAlertLimitExceeded`] if the registry is at the configured global alert-count ceiling.
@@ -1847,6 +1856,7 @@ impl AlertRegistry {
         if label.len() > 128 {
             return Err(ContractError::LabelTooLong);
         }
+        Self::assert_valid_label(&label)?;
         Self::assert_valid_webhook_hash(&webhook_hash)?;
 
         Self::validate_rules(&env, &rules)?;
@@ -2543,7 +2553,6 @@ impl AlertRegistry {
     /// Emits `(Symbol("alert"), Symbol("renew"))` with data `(id: u64, owner: Address)`.
     pub fn renew_alert_ttl(env: Env, caller: Address, config_id: u64) -> Result<(), ContractError> {
         caller.require_auth();
-        Self::assert_not_paused(&env)?;
 
         let config: AlertConfig = env
             .storage()
@@ -2586,7 +2595,6 @@ impl AlertRegistry {
         ttl: u32,
     ) -> Result<(), ContractError> {
         caller.require_auth();
-        Self::assert_not_paused(&env)?;
 
         let config: AlertConfig = env
             .storage()
@@ -2623,6 +2631,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the alert owner.
     /// Returns [`ContractError::EmptyLabel`] if `label` is empty.
     /// Returns [`ContractError::LabelTooLong`] if `label` exceeds 128 bytes.
+    /// Returns [`ContractError::InvalidLabel`] if `label` contains anything other than printable ASCII.
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("label"))` with data `(id: u64, caller: Address)`.
@@ -2641,6 +2650,7 @@ impl AlertRegistry {
         if label.len() > 128 {
             return Err(ContractError::LabelTooLong);
         }
+        Self::assert_valid_label(&label)?;
 
         let mut config: AlertConfig = env
             .storage()
@@ -2697,9 +2707,6 @@ impl AlertRegistry {
             .get::<DataKey, AlertConfig>(&DataKey::Alert(config_id))
         else {
             if Self::owner_index(&env, &caller).contains(config_id) {
-                let ids = Self::owner_index(&env, &caller);
-                let mut kept = vec![&env];
-                for id in ids.iter() {
                 let full_index = Self::owner_index(&env, &caller);
                 let mut kept: Vec<u64> = Vec::new(&env);
                 for id in full_index.iter() {
@@ -3395,8 +3402,6 @@ impl AlertRegistry {
     /// Emits `(Symbol("alert"), Symbol("bump"))` with data
     /// `(id: u64, ttl: u32)` so off-chain indexers can track renewal activity.
     pub fn bump_alert(env: Env, config_id: u64, ttl: u32) -> Result<(), ContractError> {
-        Self::assert_not_paused(&env)?;
-
         let config: AlertConfig = env
             .storage()
             .persistent()
@@ -3544,6 +3549,13 @@ impl AlertRegistry {
     /// legacy entries. If one does, its alerts stop appearing here until each
     /// owner re-applies their tags with `set_alert_tags`, which writes the
     /// owner-scoped index. The orphaned global entries expire by TTL.
+    ///
+    /// **Deprecated since 0.2.0, removal in 0.4.0:** this returns the whole tag
+    /// index in one value. Prefer [`AlertRegistry::get_alert_ids_by_tag_paginated`] (#730).
+    #[deprecated(
+        since = "0.2.0",
+        note = "unbounded read; prefer get_alert_ids_by_tag_paginated (removed in 0.4.0)"
+    )]
     #[must_use]
     pub fn get_alert_ids_by_tag(env: Env, owner: Address, tag: String) -> Vec<u64> {
         Self::tag_index(&env, &owner, &tag)
@@ -3637,6 +3649,34 @@ impl AlertRegistry {
         }
 
         Ok(end)
+    }
+
+    /// Retrieve a page of the IDs of `owner`'s alerts tagged with `tag` (#730).
+    ///
+    /// The bounded, paginated replacement for
+    /// [`AlertRegistry::get_alert_ids_by_tag`]: it reads only the
+    /// `[offset, offset + limit)` window of the tag index.
+    ///
+    /// `limit` is clamped to [`MAX_PAGE_SIZE`]. Advance `offset` by `limit`
+    /// until the returned vec is shorter than `limit`. An `offset` at or past
+    /// the end of the index returns an empty vec.
+    #[must_use]
+    pub fn get_alert_ids_by_tag_paginated(
+        env: Env,
+        owner: Address,
+        tag: String,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<u64> {
+        let ids = Self::tag_index(&env, &owner, &tag);
+        let mut out: Vec<u64> = vec![&env];
+        let count = ids.len();
+        let first = offset.min(count);
+        let last = offset.saturating_add(limit.min(MAX_PAGE_SIZE)).min(count);
+        for i in first..last {
+            out.push_back(ids.get(i).unwrap());
+        }
+        out
     }
 
     /// Return the rule descriptors recognized by [`AlertRegistry::validate_rule`]
@@ -4754,6 +4794,23 @@ impl AlertRegistry {
         Ok(())
     }
 
+    /// Reject labels containing anything other than printable ASCII (0x20..=0x7E).
+    /// Same character set as alert tags (#570); labels reach dashboards and
+    /// notifications, so control characters and non-ASCII bytes are refused.
+    fn assert_valid_label(label: &String) -> Result<(), ContractError> {
+        let len = label.len() as usize;
+        if len > 128 {
+            return Err(ContractError::LabelTooLong);
+        }
+        let mut buf = [0u8; 128];
+        label.copy_into_slice(&mut buf[..len]);
+        if buf[..len].iter().all(|b| (0x20..=0x7e).contains(b)) {
+            Ok(())
+        } else {
+            Err(ContractError::InvalidLabel)
+        }
+    }
+
     /// Reject the all-zero digest, which is never the SHA-256 of a real URL.
     fn assert_valid_webhook_hash(webhook_hash: &BytesN<32>) -> Result<(), ContractError> {
         if webhook_hash.to_array() == [0u8; 32] {
@@ -4859,6 +4916,10 @@ impl AlertRegistry {
     /// Examine one window of at most [`MAX_PRUNE_PER_CALL`] entries of `owner`'s
     /// index, starting at the stored prune cursor, and drop IDs whose alert
     /// record no longer exists. Returns how many were dropped.
+    ///
+    /// `has(Alert(id))` is the only existence signal available here. An
+    /// archived (restorable) record is not expired, so keepers should restore
+    /// archived alerts before pruning; see `docs/keeper-guide.md`.
     fn prune_owner_index(env: &Env, owner: &Address) -> u32 {
         let ids = Self::owner_index(env, owner);
         let cursor_key = DataKey::PruneCursor(owner.clone());
@@ -9551,6 +9612,58 @@ mod tests_legacy {
         assert_eq!(after.updated_at, before.updated_at);
         assert_eq!(after.updated_ledger, before.updated_ledger);
         assert_eq!(after.active, before.active);
+    }
+
+    // #734. TTL extension stays allowed while paused, so an incident pause
+    // longer than DEFAULT_TTL does not archive the alert.
+    #[test]
+    fn test_bump_alert_allowed_while_paused_survives_ledger_advance() {
+        let (env, admin, client) = setup();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Paused"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+
+        client.pause(&admin);
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+
+        assert_eq!(client.try_bump_alert(&id, &MAX_TTL).unwrap(), Ok(()));
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+        assert!(client.get_alert(&owner, &id).is_some());
+    }
+
+    // #734. Owner renewals stay allowed while paused, and the alert survives
+    // a ledger advance past DEFAULT_TTL.
+    #[test]
+    fn test_renew_alert_ttl_allowed_while_paused_survives_ledger_advance() {
+        let (env, admin, client) = setup();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Paused"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+
+        client.pause(&admin);
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+
+        assert_eq!(client.try_renew_alert_ttl(&owner, &id).unwrap(), Ok(()));
+        assert_eq!(
+            client.try_renew_alert_ttl_for(&owner, &id, &MAX_TTL).unwrap(),
+            Ok(())
+        );
+        env.ledger().with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+        assert!(client.get_alert(&owner, &id).is_some());
     }
 
     // Issue #382: set_alert_active emits alert.active (distinct from alert.update)

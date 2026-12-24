@@ -734,11 +734,11 @@ Updates only the label of an existing alert, leaving `rules` and `webhook_hash` 
 |---|---|---|
 | `caller` | `Address` | Must be the alert owner |
 | `config_id` | `u64` | ID of the alert to update |
-| `label` | `String` | New human-readable label (max 128 bytes) |
+| `label` | `String` | New human-readable label (max 128 bytes, printable ASCII only) |
 
 **Returns:** `Result<(), ContractError>`
 
-**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner.
+**Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner; `EmptyLabel` if `label` is empty; `LabelTooLong` if `label` exceeds 128 bytes; `InvalidLabel` if `label` contains non-printable or non-ASCII bytes.
 
 **Panics:** if `label` exceeds 128 bytes.
 
@@ -832,6 +832,8 @@ Extends the TTL of an alert and its index entries without modifying any data. Th
 **Errors:** `AlertNotFound` if ID does not exist; `Unauthorized` if caller is not the owner.
 
 `renew_alert_ttl` always extends to `DEFAULT_TTL`. To renew for longer, use `renew_alert_ttl_for(caller, config_id, ttl)`: same auth and effects, but it extends to `ttl` ledgers, which must be between `DEFAULT_TTL` and `MAX_TTL` (otherwise `InvalidTtl`).
+
+Both renewal calls, and `bump_alert`, remain available while the contract is paused, so an owner can keep alerts alive through an incident (see [Pause](#pause)).
 
 ---
 
@@ -1491,6 +1493,7 @@ The only exemptions are deliberate (#203):
 | `pause`, `unpause` | The circuit-breaker itself must stay operable. |
 | `initialize` | One-time admin bootstrap. |
 | `upgrade` | Lets a hot-fix be deployed while paused. |
+| `bump_alert`, `renew_alert_ttl`, `renew_alert_ttl_for` | Keep alerts from archiving during a long pause (#734). They change only storage TTLs, never alert content. |
 
 This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_admin`, `remove_alert_by_admin`), limit and watcher-registry configuration, alert transfers (propose, accept, reject, cancel), `batch_remove_alert` and `prune_expired_alerts`. `deactivate_all_alerts` currently returns `0` instead of an error while paused (tracked separately in #204).
 
@@ -1507,6 +1510,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `NotAWatcher` | 5 | Watcher-gating is enabled and `querier` is not a registered watcher |
 | `InvalidWebhookHash` | 6 | `register_alert`, `update_webhook` or `propose_webhook` called with the all-zero webhook hash (never the SHA-256 of a URL). Wrong lengths cannot occur: hashes are `BytesN<32>`. |
 | `LabelTooLong` | 7 | `label` exceeds 128 bytes |
+| `InvalidLabel` | 42 | `label` contains a byte outside printable ASCII (`0x20..=0x7E`): control characters, DEL, or non-ASCII UTF-8. Raised by `register_alert`, `batch_register_alert` and `update_label`. |
 | `TooManyRules` | 8 | `rules` exceeds `MAX_RULES_PER_ALERT` (`VALID_RULE_DESCRIPTORS.len()`, currently 2) |
 | `InvalidRuleDescriptor` | 9 | A rule is not a recognised descriptor (`rule:transfer`, `rule:mint`) |
 | `OwnerAlertLimitExceeded` | 10 | Owner is at the configured per-owner active alert limit |
@@ -1521,7 +1525,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `TransferExpired` | 19 | `accept_alert_transfer` called after the proposal's `expires_at_ledger` |
 | `InvalidTransferRecipient` | 20 | `propose_alert_transfer` named the current owner as the recipient |
 | `AlertSuspended` | 21 | `update_alert` tried to reactivate an alert suspended by `deactivate_alert_by_admin` |
-| `InvalidAdminReason` | 37 | `deactivate_alert_by_admin` or `remove_alert_by_admin` got a reason code outside `1`–`4` |
+| `InvalidAdminReason` | 41 | `deactivate_alert_by_admin` or `remove_alert_by_admin` got a reason code outside `1`–`4` |
 | `EmptyLabel` | 22 | `label` is empty |
 | `EmptyRules` | 25 | `register_alert`, `update_alert` or `batch_register_alert` called with an empty `rules` list |
 | `NoopWebhookRotation` | 23 | `propose_webhook` called with a hash that is already live or already pending |

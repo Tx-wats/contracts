@@ -199,6 +199,12 @@ The function:
 No auth is required — any address (e.g. an off-chain keeper service) may
 bump an alert's TTL without modifying its content.
 
+`bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for` are also allowed
+while the registry is paused (#734), so a keeper can keep alerts alive through
+a long incident pause. A pause does not stop the TTL clock: an alert that is
+not bumped during the pause still archives after its TTL, so bump it before
+the pause outlasts `DEFAULT_TTL`. See [Action 2.4 in the incident runbook](incident-response.md#action-24-keep-alerts-alive-during-a-long-pause).
+
 ## Wall-Clock Time Estimate
 
 Stellar ledgers close approximately every **5 seconds**.

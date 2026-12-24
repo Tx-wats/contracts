@@ -72,6 +72,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deployments omit the hash, which watcher-gating keeps private (#585).
 - `EVENT_SCHEMA_VERSION` is bumped from `3` to `4`.
 
+### Added — paginated tag lookup (#730)
+
+- `get_alert_ids_by_tag_paginated(owner, tag, offset, limit)` returns one page of the alert IDs `owner` has tagged with `tag`. `limit` is clamped to `MAX_PAGE_SIZE` (100).
+- **Deprecated:** `get_alert_ids_by_tag` returns the whole tag index in one value. It still works and is scheduled for removal in `0.4.0`; migrate to the paginated form.
+
+### Changed — alert TTL extension allowed while paused (#734)
+
+- `bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for` no longer return
+  `Paused`. They change only storage TTLs, so an incident pause longer than
+  `DEFAULT_TTL` (~24 hours) no longer archives alerts that keep being bumped.
+  All other mutators remain blocked while paused.
+
 ### Fixed — alert-registry error-code collisions
 
 ### Changed — alert-registry expiry reads are gated
@@ -99,6 +111,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **(#760)** `WatcherRegistry::get_guardian` now returns `Option<Address>` instead of `Result<Address, ContractError>`. The `GuardianNotSet` error variant is removed; callers that matched on it should check for `None` instead. `AlertRegistry::get_guardian` is unchanged — it already returned `Option<Address>`, so both contracts now agree.
 - **(#761)** `AlertRegistry::set_guardian` now takes `guardian: Option<Address>` instead of a required `Address`, matching `WatcherRegistry::set_guardian`'s existing shape. `AlertRegistry::clear_guardian` is deprecated in favor of `set_guardian(admin, None)`; it is kept as a thin forwarding alias for now.
 - **(#761)** Removed a second, duplicate definition of `set_guardian`/`get_guardian`/`clear_guardian` in `AlertRegistry` that had been accidentally copy-pasted alongside the watcher-gating feature additions. The crate did not compile with both copies present; this is why the duplication itself was not caught earlier.
+
+### Changed — alert-registry label validation (#739)
+
+- Alert labels must now be printable ASCII (`0x20..=0x7E`), the same character set
+  tags already enforce. `register_alert`, `batch_register_alert` and `update_label`
+  reject anything else with the new `InvalidLabel` (code 42). Labels containing
+  control characters or non-ASCII text, which were previously accepted, are now
+  refused; clients must sanitize them before calling.
 
 ### Added
 
