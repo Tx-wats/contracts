@@ -32,6 +32,10 @@ mod proptests;
 #[cfg(test)]
 #[path = "regression_tests.rs"]
 mod regression_tests;
+#[cfg(test)]
+mod upgrade_tests;
+#[cfg(test)]
+mod resource_limit_tests;
 
 // ── TTL constants ─────────────────────────────────────────────────────────────
 
