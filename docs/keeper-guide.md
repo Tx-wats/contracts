@@ -59,11 +59,11 @@ single-ID calls. Soroban allows one contract invocation per transaction, so
   large. Use a separate identity per group if the sequence numbers collide.
 - Record failures and retry them on the next run.
 
-To build the ID list, read `get_alerts_by_owner` for each owner, or keep your
-own index from the `alert.register` and `alert.renew` events (see
-[docs/events.md](events.md)). Reads do not extend TTL, so the list may include
-alerts that have already been archived. Those fail the bump and need a restore
-first.
+To build the ID list, use `keeper.sh sync` (see
+[Building the Input Files From Events](#building-the-input-files-from-events)).
+Do not read `get_alerts_by_owner` for each owner: reads do not extend TTL, so
+the list may include alerts that have already been archived. Those fail the
+bump and need a restore first.
 
 ```bash
 # Every 12 hours: instance entries, then every live alert.
@@ -77,6 +77,51 @@ export ALERT_REGISTRY_ID=<alert-registry-id> WATCHER_REGISTRY_ID=<watcher-regist
 Schedule it with cron or a systemd timer, for example
 `0 */12 * * *`. Do not run two keeper instances against the same
 identity at the same time, because their sequence numbers will collide.
+
+## Building the Input Files From Events
+
+`keeper.sh sync` rebuilds the ID, owner and target lists from AlertRegistry
+events, so operators do not maintain them by hand:
+
+```bash
+./scripts/keeper.sh sync --state-dir /var/lib/keeper
+./scripts/keeper.sh alerts --ids-file /var/lib/keeper/alert-ids.txt
+./scripts/keeper.sh prune --owners-file /var/lib/keeper/owners.txt
+./scripts/keeper.sh prune-contracts --targets-file /var/lib/keeper/targets.txt
+```
+
+It pages `getEvents` on the RPC for `ALERT_REGISTRY_ID` and writes four files
+to `--state-dir`: `alert-ids.txt`, `owners.txt`, `targets.txt` and
+`state.json`. `state.json` stores the last processed ledger. The next run
+resumes at the ledger after it, so run it on the same cadence as the bumps.
+The first run starts at the RPC's oldest retained ledger; `--start-ledger`
+overrides the resume point.
+
+- **IDs:** `alert.register` adds an ID. `alert.remove` and `alert.pruned`
+  remove them.
+- **Owners:** `alert.register` and `alert.transfer` add an owner.
+- **Targets:** `alert.register` and `alert.retarget` add a target.
+
+Owners and targets are never removed, because a stale entry only costs a
+no-op prune. The sync writes nothing until the whole range has been read. If
+the saved ledger is older than the RPC retains, the RPC rejects the request and
+the sync fails. It does not skip events. Restore the lists from another source
+before resuming.
+
+Two gaps remain:
+
+- **Gated deployments.** When a WatcherRegistry is configured, `alert.register`
+  carries only the schema version and the ID. Owner and target are not in the
+  event, so those alerts add an ID but not an owner or target. The sync prints
+  a warning with the count. `owners.txt` and `targets.txt` then miss those
+  alerts, and `prune` and `prune-contracts` do not reach them. Add those owners
+  and targets to the files yourself, or read them with `get_alert` as a watcher.
+- **`remove_all_alerts`.** It emits `alert.rm_all` with a count and no IDs. The
+  sync cannot tell which IDs were removed, so they stay in `alert-ids.txt`.
+  Their bumps then fail and print `FAILED alert` lines. Each sync rewrites
+  `alert-ids.txt` from `state.json`, so editing that file by hand does not last.
+  Until the contract emits the removed IDs, drop them from the ID set in
+  `state.json` and re-run `sync`.
 
 ## Cost
 
