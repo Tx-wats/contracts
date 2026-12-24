@@ -776,7 +776,7 @@ fn test_gated_mode_suspended_alert_hidden_until_unlocked() {
 
     fixture
         .alert_client
-        .deactivate_alert_by_admin(&fixture.admin, &id);
+        .deactivate_alert_by_admin(&fixture.admin, &id, &1u32);
     assert!(fixture.alert_client.is_alert_suspended(&id));
     assert_eq!(
         fixture

@@ -523,7 +523,7 @@ fn test_admin_remove_any_alert() {
         &vec![&env, str(&env, "rule:mint")],
     );
 
-    client.remove_alert_by_admin(&admin, &id);
+    client.remove_alert_by_admin(&admin, &id, &1u32);
     assert!(client.get_alert(&owner, &id).is_none());
 }
 
@@ -606,7 +606,7 @@ fn test_admin_transfer_admin() {
         &hash64(&env),
         &vec![&env, str(&env, "rule:transfer")],
     );
-    client.remove_alert_by_admin(&new_admin, &id);
+    client.remove_alert_by_admin(&new_admin, &id, &1u32);
 }
 
 #[test]
@@ -1316,6 +1316,83 @@ fn test_update_webhook_emits_event() {
     client.update_webhook(&owner, &id, &hash64c(&env, 'b'));
 
     assert!(!env.events().all().is_empty());
+}
+
+// #745: ungated alert.webhook carries the new hash so indexers need not re-read
+// the alert; the same event is redacted under gating (see the wh_prop/wh_conf
+// tests below for the shared publish path).
+#[test]
+fn test_update_webhook_event_carries_hash_when_ungated() {
+    use soroban_sdk::{symbol_short, testutils::Events as _};
+
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "A"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let new_hash = hash64c(&env, 'b');
+    client.update_webhook(&owner, &id, &new_hash);
+
+    let event = env
+        .events()
+        .all()
+        .iter()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("alert")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("webhook")
+        })
+        .expect("alert.webhook event must be emitted");
+    let (_, _, data) = event;
+    let (version, emitted_id, emitted_caller, emitted_hash): (u32, u64, Address, BytesN<32>) =
+        soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION);
+    assert_eq!(emitted_id, id);
+    assert_eq!(emitted_caller, owner);
+    assert_eq!(emitted_hash, new_hash);
+}
+
+// #745: under watcher-gating the rotation event omits the hash (#585).
+#[test]
+fn test_update_webhook_event_omits_hash_when_gating_enabled() {
+    use soroban_sdk::{symbol_short, testutils::Events as _};
+
+    let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+    alert_client.set_watcher_registry(&admin, &watcher_client.address.clone());
+
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = alert_client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "A"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    alert_client.update_webhook(&owner, &id, &hash64c(&env, 'b'));
+
+    let event = env
+        .events()
+        .all()
+        .iter()
+        .find(|(_, topics, _)| {
+            topics.len() == 2
+                && Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("alert")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("webhook")
+        })
+        .expect("alert.webhook event must be emitted");
+    let (_, _, data) = event;
+    let (version, emitted_id, emitted_caller): (u32, u64, Address) =
+        soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(version, EVENT_SCHEMA_VERSION_REDACTED);
+    assert_eq!(emitted_id, id);
+    assert_eq!(emitted_caller, owner);
 }
 
 // 11. update_webhook unauthorized
@@ -2875,7 +2952,7 @@ fn test_updated_ledger_tracked_on_all_mutations() {
 
     // deactivate_alert_by_admin
     env.ledger().with_mut(|li| li.sequence_number = 110);
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert_eq!(
         client.get_alert(&new_owner, &id).unwrap().updated_ledger,
         110
@@ -3084,7 +3161,7 @@ fn test_deactivate_alert_by_admin_success() {
         &vec![&env, str(&env, "rule:transfer")],
     );
 
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
 
     // Record still exists (not deleted) but is inactive.
     let cfg = client.get_alert(&id).unwrap();
@@ -3109,7 +3186,7 @@ fn test_deactivate_alert_by_admin_unauthorized() {
 
     assert_eq!(
         client
-            .try_deactivate_alert_by_admin(&attacker, &id)
+            .try_deactivate_alert_by_admin(&attacker, &id, &1u32)
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -3124,7 +3201,7 @@ fn test_deactivate_alert_by_admin_not_found() {
 
     assert_eq!(
         client
-            .try_deactivate_alert_by_admin(&admin, &999u64)
+            .try_deactivate_alert_by_admin(&admin, &999u64, &1u32)
             .unwrap_err()
             .unwrap(),
         ContractError::AlertNotFound
@@ -3145,7 +3222,7 @@ fn test_deactivate_alert_by_admin_emits_event() {
         &vec![&env, str(&env, "rule:transfer")],
     );
 
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(!env.events().all().is_empty());
 }
 
@@ -3167,7 +3244,7 @@ fn test_deactivate_alert_by_admin_is_idempotent() {
         li.timestamp = 1_000;
         li.sequence_number = 10;
     });
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     let first = client.get_alert(&owner, &id).unwrap();
     assert!(!first.active);
@@ -3180,13 +3257,122 @@ fn test_deactivate_alert_by_admin_is_idempotent() {
         li.timestamp = 2_000;
         li.sequence_number = 20;
     });
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     let second = client.get_alert(&owner, &id).unwrap();
     assert!(!second.active);
     assert_eq!(second.updated_at, 1_000);
     assert_eq!(second.updated_ledger, 10);
     assert!(env.events().all().is_empty());
+}
+
+// ── Issue #738 — reason codes for admin suspension and removal ──────────
+
+/// Data payload of the most recent event whose second topic is `topic`.
+fn last_event_data(env: &Env, topic: Symbol) -> soroban_sdk::Val {
+    use soroban_sdk::testutils::Events as _;
+
+    let event = env
+        .events()
+        .all()
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics.len() == 2 && Symbol::from_val(env, &topics.get(1).unwrap()) == topic
+        })
+        .expect("event must be emitted");
+    let (_, _, data) = event;
+    data
+}
+
+#[test]
+fn test_deactivate_alert_by_admin_records_and_emits_reason() {
+    use soroban_sdk::symbol_short;
+
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert_eq!(client.get_alert_status(&owner, &id).unwrap().suspension_reason, None);
+
+    client.deactivate_alert_by_admin(&admin, &id, &2u32);
+
+    let status = client.get_alert_status(&owner, &id).unwrap();
+    assert!(status.is_suspended);
+    assert_eq!(status.suspension_reason, Some(2u32));
+
+    let data = last_event_data(&env, symbol_short!("admin_off"));
+    let emitted: (u64, Address, u32) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted, (id, admin.clone(), 2u32));
+
+    // Lifting the suspension clears the recorded reason.
+    client.unlock_alert_by_admin(&admin, &id);
+    let status = client.get_alert_status(&owner, &id).unwrap();
+    assert!(!status.is_suspended);
+    assert_eq!(status.suspension_reason, None);
+}
+
+#[test]
+fn test_remove_alert_by_admin_emits_reason() {
+    use soroban_sdk::symbol_short;
+
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    client.remove_alert_by_admin(&admin, &id, &4u32);
+
+    let data = last_event_data(&env, symbol_short!("admin_rm"));
+    let emitted: (u64, Address, u32) = soroban_sdk::FromVal::from_val(&env, &data);
+    assert_eq!(emitted, (id, admin.clone(), 4u32));
+}
+
+#[test]
+fn test_admin_reason_codes_outside_range_are_rejected() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Alert"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    for reason in [0u32, MAX_ADMIN_REASON_CODE + 1] {
+        assert_eq!(
+            client
+                .try_deactivate_alert_by_admin(&admin, &id, &reason)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::InvalidAdminReason
+        );
+        assert_eq!(
+            client
+                .try_remove_alert_by_admin(&admin, &id, &reason)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::InvalidAdminReason
+        );
+    }
+
+    // Rejected calls change nothing.
+    assert_eq!(client.get_alert_active(&id), Some(true));
+    assert!(!client.is_alert_suspended(&id));
 }
 
 // ── Issue #37 — batch_register_alert / batch_remove_alert ───────────────
@@ -5022,6 +5208,43 @@ fn test_update_label_changes_label() {
     assert!(cfg.active);
 }
 
+// update_label with the current label is a no-op: no revision bump, no event
+#[test]
+fn test_update_label_same_label_is_noop() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Same"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    let before = client.get_alert(&owner, &id).unwrap();
+
+    env.ledger().with_mut(|li| {
+        li.sequence_number += 10;
+        li.timestamp += 100;
+    });
+    assert_eq!(
+        client
+            .try_update_label(&owner, &id, &str(&env, "Same"))
+            .unwrap(),
+        Ok(())
+    );
+
+    let after = client.get_alert(&owner, &id).unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(after.updated_ledger, before.updated_ledger);
+    assert!(
+        env.events().all().is_empty(),
+        "a no-op label update must not emit an event"
+    );
+}
+
 // 19. update_label — unauthorized caller is rejected
 #[test]
 fn test_update_label_unauthorized() {
@@ -5276,7 +5499,7 @@ fn test_old_admin_rejected_for_remove_alert_by_admin() {
     // old admin can no longer perform admin actions
     assert_eq!(
         client
-            .try_remove_alert_by_admin(&admin, &id)
+            .try_remove_alert_by_admin(&admin, &id, &1u32)
             .unwrap_err()
             .unwrap(),
         ContractError::Unauthorized
@@ -5737,7 +5960,7 @@ fn test_remove_alert_by_admin_requires_auth() {
         &vec![&env, str(&env, "rule:transfer")],
     );
     env.set_auths(&[]);
-    client.remove_alert_by_admin(&admin, &id);
+    client.remove_alert_by_admin(&admin, &id, &1u32);
 }
 
 #[test]
@@ -7379,7 +7602,7 @@ fn test_guardian_pause_blocks_mutations() {
         &vec![&env, str(&env, "rule:transfer")],
     );
     alert_client.propose_alert_transfer(&owner, &id, &new_owner);
-    alert_client.deactivate_alert_by_admin(&admin, &id);
+    alert_client.deactivate_alert_by_admin(&admin, &id, &1u32);
 
     // No querier argument and no watcher registration needed.
     let pending = alert_client.get_pending_alert_transfer(&id).unwrap();
@@ -7638,7 +7861,7 @@ fn test_admin_remove_alert_clears_tag_index() {
         assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), vec![&env, id]);
     }
 
-    client.remove_alert_by_admin(&admin, &id);
+    client.remove_alert_by_admin(&admin, &id, &1u32);
 
     for tag in tags.iter() {
         assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 0);
@@ -8849,7 +9072,7 @@ fn test_set_alerts_active_by_tag_skips_admin_suspended() {
     let (env, admin, client) = setup();
     let owner = Address::generate(&env);
     let id = register_tagged_alert(&env, &client, &owner, "prod");
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
 
     client.set_alerts_active_by_tag(&owner, &str(&env, "prod"), &true, &0);
     assert_eq!(client.get_alert_active_flag(&owner, &id), Some(false));

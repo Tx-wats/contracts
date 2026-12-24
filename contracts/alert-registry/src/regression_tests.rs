@@ -222,7 +222,7 @@ fn test_regression_remove_alert_by_admin_missing() {
     );
 
     assert_eq!(
-        client.try_remove_alert_by_admin(&admin, &id).unwrap(),
+        client.try_remove_alert_by_admin(&admin, &id, &1u32).unwrap(),
         Ok(())
     );
     assert!(client.get_alert(&owner, &id).is_none());
@@ -577,7 +577,7 @@ fn test_regression_every_mutator_refreshes_all_alert_ttls() {
     );
 
     age(&env);
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert_eq!(
         alert_entry_ttls(&env, &client, id, &owner, &target),
         full,
@@ -1071,7 +1071,7 @@ fn test_regression_get_active_alert_count_tracks_mutations() {
     assert_eq!(client.get_active_alert_count(&owner), 1);
 
     // Admin suspension drops the alert from the active count.
-    client.deactivate_alert_by_admin(&admin, &a);
+    client.deactivate_alert_by_admin(&admin, &a, &1u32);
     assert_eq!(client.get_active_alert_count(&owner), 0);
 
     // Removal keeps it at zero.
@@ -1237,7 +1237,7 @@ fn test_regression_owner_cannot_undo_admin_deactivation() {
         &rules,
     );
 
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     assert_eq!(
         client
@@ -1285,7 +1285,7 @@ fn test_regression_admin_suspension_follows_the_alert() {
         &hash64(&env),
         &rules,
     );
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
 
     // Handing the alert to another account does not escape the suspension.
     client.propose_alert_transfer(&owner, &id, &new_owner);
@@ -1456,7 +1456,7 @@ fn test_regression_mutators_refresh_indexes_they_leave() {
         &hash64(&env),
         &rules,
     );
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
 
     // Handing the alert to another account does not escape the suspension.
     client.propose_alert_transfer(&owner, &id, &new_owner);
@@ -1644,14 +1644,14 @@ fn test_regression_every_mutator_rejects_while_paused() {
         (
             "remove_alert_by_admin",
             client
-                .try_remove_alert_by_admin(&admin, &id)
+                .try_remove_alert_by_admin(&admin, &id, &1u32)
                 .unwrap_err()
                 .unwrap(),
         ),
         (
             "deactivate_alert_by_admin",
             client
-                .try_deactivate_alert_by_admin(&admin, &id)
+                .try_deactivate_alert_by_admin(&admin, &id, &1u32)
                 .unwrap_err()
                 .unwrap(),
         ),
@@ -1722,7 +1722,7 @@ fn test_regression_every_mutator_rejects_while_paused() {
 
     // Admin deactivation refreshes both indexes the alert is in.
     age(&env);
-    client.deactivate_alert_by_admin(&admin, &stays);
+    client.deactivate_alert_by_admin(&admin, &stays, &1u32);
     assert_eq!(
         persistent_ttl(&env, &client, &crate::DataKey::OwnerIndex(owner.clone())),
         full,
@@ -1842,7 +1842,7 @@ fn test_regression_deactivate_alert_by_admin_is_idempotent() {
         li.timestamp = 1_000;
         li.sequence_number = 10;
     });
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     let first = client.get_alert(&owner, &id).unwrap();
     assert!(!first.active);
@@ -1855,7 +1855,7 @@ fn test_regression_deactivate_alert_by_admin_is_idempotent() {
         li.timestamp = 2_000;
         li.sequence_number = 20;
     });
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     let second = client.get_alert(&owner, &id).unwrap();
     assert_eq!(second.updated_at, 1_000);
@@ -1868,7 +1868,7 @@ fn test_regression_deactivate_alert_by_admin_is_idempotent() {
         li.timestamp = 3_000;
         li.sequence_number = 30;
     });
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     let third = client.get_alert(&owner, &id).unwrap();
     assert_eq!(third.updated_at, 3_000);
@@ -2282,6 +2282,36 @@ fn test_regression_transfer_admin_clears_pending_admin_transfer() {
         ContractError::NoPendingTransfer
     );
     assert_eq!(client.get_admin(), admin_c);
+}
+
+/// Self-transfer to the current admin must be rejected on both transfer paths
+/// without touching the pending proposal or the guardian.
+#[test]
+fn test_regression_admin_transfer_rejects_self() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    client.initialize(&admin);
+    client.set_guardian(&admin, &guardian);
+
+    assert_eq!(
+        client
+            .try_propose_admin_transfer(&admin, &admin)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::InvalidTransferRecipient
+    );
+    assert_eq!(
+        client
+            .try_transfer_admin(&admin, &admin)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::InvalidTransferRecipient
+    );
+
+    assert!(client.get_pending_admin_transfer().is_none());
+    assert_eq!(client.get_admin(), admin);
+    assert_eq!(client.get_guardian(), Some(guardian));
 }
 
 /// Regression test for #364 / fix for #580: `deactivate_all_alerts` must

@@ -415,8 +415,11 @@ Removes any alert config by ID. Requires admin auth.
 |---|---|---|
 | `admin` | `Address` | Current admin address |
 | `config_id` | `u64` | ID of the alert to remove |
+| `reason` | `u32` | Reason code, `1`–`4` (see `deactivate_alert_by_admin`). Anything else returns `InvalidAdminReason` |
 
 **Returns:** nothing
+
+**Events:** Emits `(Symbol("alert"), Symbol("remove"))` with data `(id: u64, caller: Address)`, then `(Symbol("alert"), Symbol("admin_rm"))` with data `(id: u64, admin: Address, reason: u32)`.
 
 ---
 
@@ -434,12 +437,15 @@ The alert is also **suspended** (`DataKey::AdminSuspended(id)`): the owner canno
 |---|---|---|
 | `admin` | `Address` | Current admin address |
 | `config_id` | `u64` | ID of the alert to deactivate |
+| `reason` | `u32` | Reason code: `1` spam, `2` abuse, `3` policy violation, `4` other. Anything else returns `InvalidAdminReason` |
 
 **Returns:** nothing
 
-**Errors:** Returns `ContractError::AlertNotFound` if ID does not exist; `ContractError::Unauthorized` if caller is not the admin.
+**Errors:** Returns `ContractError::AlertNotFound` if ID does not exist; `ContractError::Unauthorized` if caller is not the admin; `ContractError::InvalidAdminReason` if `reason` is out of range.
 
-**Events:** Emits `(Symbol("alert"), Symbol("admin_off"))` with data `(id: u64, admin: Address)` when a suspension was applied.
+**Events:** Emits `(Symbol("alert"), Symbol("admin_off"))` with data `(id: u64, admin: Address, reason: u32)` when a suspension was applied.
+
+The recorded reason is returned as `suspension_reason` by `get_alert_status` (`None` if the alert is not suspended, or was suspended before reasons were recorded). Unlocking the suspension clears it.
 
 ---
 
@@ -1515,6 +1521,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `TransferExpired` | 19 | `accept_alert_transfer` called after the proposal's `expires_at_ledger` |
 | `InvalidTransferRecipient` | 20 | `propose_alert_transfer` named the current owner as the recipient |
 | `AlertSuspended` | 21 | `update_alert` tried to reactivate an alert suspended by `deactivate_alert_by_admin` |
+| `InvalidAdminReason` | 37 | `deactivate_alert_by_admin` or `remove_alert_by_admin` got a reason code outside `1`–`4` |
 | `EmptyLabel` | 22 | `label` is empty |
 | `EmptyRules` | 25 | `register_alert`, `update_alert` or `batch_register_alert` called with an empty `rules` list |
 | `NoopWebhookRotation` | 23 | `propose_webhook` called with a hash that is already live or already pending |

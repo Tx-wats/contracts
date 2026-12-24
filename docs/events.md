@@ -104,7 +104,7 @@ In gated deployments the owner address is omitted, as for [`alert.update`](#aler
 
 ---
 
-### `alert.webhook`
+### `alert.webhook` (versioned)
 
 Emitted when an alert's webhook hash is rotated.
 
@@ -112,11 +112,15 @@ Emitted when an alert's webhook hash is rotated.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("webhook")` |
-| Data | `(id: u64, caller: Address)` |
+| Data (ungated) | `(version: u32, id: u64, caller: Address, webhook_hash: BytesN<32>)` |
+| Data (gated) | `(version: u32, id: u64, caller: Address)` |
 
-> The new hash is intentionally omitted from the event data — it is already
-> stored on-chain and can be read via `get_alert`.  Omitting it keeps the
-> event payload small and avoids redundancy.
+Ungated deployments emit `version` `4` (`EVENT_SCHEMA_VERSION`) and include the
+new live `webhook_hash` (#745), so an indexer learns what changed without a
+follow-up `get_alert`. Gated deployments (a `WatcherRegistry` is configured)
+omit the hash, because it is part of the config that watcher-gating hides
+(#585), and emit `version` `3` (`EVENT_SCHEMA_VERSION_REDACTED`). Indexers
+distinguish the two shapes by the leading version.
 
 **Status:** ✅ implemented (`update_webhook`)
 
@@ -131,7 +135,11 @@ Emitted when a webhook rotation is staged via `propose_webhook`. The live
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("wh_prop")` |
-| Data | `(id: u64, caller: Address)` |
+| Data (ungated) | `(version: u32, id: u64, caller: Address, webhook_hash: BytesN<32>)` |
+| Data (gated) | `(version: u32, id: u64, caller: Address)` |
+
+As with `alert.webhook`, `version` is `4` and `webhook_hash` is the staged hash
+when ungated (#745). Gated deployments omit the hash and emit `version` `3`.
 
 **Status:** ✅ implemented (`propose_webhook`)
 
@@ -146,7 +154,11 @@ Emitted when a staged webhook hash is promoted to the live one via
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("wh_conf")` |
-| Data | `(id: u64, caller: Address)` |
+| Data (ungated) | `(version: u32, id: u64, caller: Address, webhook_hash: BytesN<32>)` |
+| Data (gated) | `(version: u32, id: u64, caller: Address)` |
+
+As with `alert.webhook`, `version` is `4` and `webhook_hash` is the newly live
+hash when ungated (#745). Gated deployments omit the hash and emit `version` `3`.
 
 **Status:** ✅ implemented (`confirm_webhook`)
 
@@ -273,9 +285,27 @@ reactivate it until an admin lifts the suspension.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("admin_off")` |
-| Data | `(id: u64, admin: Address)` |
+| Data | `(id: u64, admin: Address, reason: u32)` |
+
+`reason` is the admin's reason code, `1`–`4` (#738).
 
 **Status:** ✅ implemented (`deactivate_alert_by_admin`)
+
+---
+
+### `alert.admin_rm`
+
+Emitted, after `alert.remove`, when an admin removes an alert with `remove_alert_by_admin`. Owner removals emit only `alert.remove`.
+
+| Field | Value |
+|---|---|
+| Topic 0 | `Symbol("alert")` |
+| Topic 1 | `Symbol("admin_rm")` |
+| Data | `(id: u64, admin: Address, reason: u32)` |
+
+`reason` is the admin's reason code, `1`–`4` (#738).
+
+**Status:** ✅ implemented (`remove_alert_by_admin`)
 
 ---
 

@@ -115,7 +115,10 @@ pub const MAX_PAGE_SIZE: u32 = 100;
 /// Version 3 (#604) adds the previous value alongside the new one in the
 /// `admin.limit`, `admin.timelock` and `admin.watchreg` config-change events,
 /// so auditors no longer have to replay earlier events to learn what changed.
-pub const EVENT_SCHEMA_VERSION: u32 = 3;
+///
+/// Version 4 (#745) versions the `alert.webhook`, `alert.wh_prop` and
+/// `alert.wh_conf` events and adds the webhook hash to their ungated payloads.
+pub const EVENT_SCHEMA_VERSION: u32 = 4;
 
 /// Schema version for the redacted `alert.register` event emitted by
 /// **gated** deployments (those with a `WatcherRegistry` configured).
@@ -211,6 +214,11 @@ pub enum DataKey {
     /// [`AlertRegistry::unlock_alert_by_admin`]. A separate key rather than an
     /// [`AlertConfig`] field, so stored configs keep their encoding.
     AdminSuspended(u64),
+    /// The reason code (`u32`, in `1..=MAX_ADMIN_REASON_CODE`) an admin gave
+    /// when suspending the alert. Set and removed together with
+    /// [`DataKey::AdminSuspended`]. Absent for suspensions made before reason
+    /// codes were recorded.
+    AdminSuspensionReason(u64),
     /// Stores the `Address` proposed as the next admin by
     /// [`AlertRegistry::propose_admin_transfer`], pending its own acceptance
     /// via [`AlertRegistry::accept_admin_transfer`].
@@ -330,6 +338,12 @@ pub const MAX_WEBHOOK_ROTATIONS_PER_CALL: u32 = 50;
 /// and entry overhead are counted. `4_096` IDs is about 48 KiB, leaving headroom
 /// for those fixed costs.
 pub const MAX_INDEX_ENTRIES: u32 = 4_096;
+
+/// Largest admin reason code accepted by [`AlertRegistry::deactivate_alert_by_admin`]
+/// and [`AlertRegistry::remove_alert_by_admin`] (#738). Valid codes are
+/// `1..=MAX_ADMIN_REASON_CODE`: `1` spam, `2` abuse, `3` policy violation,
+/// `4` other.
+pub const MAX_ADMIN_REASON_CODE: u32 = 4;
 
 /// Errors returned by `AlertRegistry` entry points.
 #[contracterror]
@@ -471,6 +485,9 @@ pub enum ContractError {
     /// Returned when adding an alert would grow the owner's or target
     /// contract's index past [`MAX_INDEX_ENTRIES`].
     IndexFull = 40,
+    /// Returned by `deactivate_alert_by_admin` and `remove_alert_by_admin` when
+    /// the reason code is `0` or above [`MAX_ADMIN_REASON_CODE`] (#738).
+    InvalidAdminReason = 41,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -584,6 +601,9 @@ pub struct AlertStatus {
     pub is_currently_active: bool,
     /// Whether an admin has suspended this alert.
     pub is_suspended: bool,
+    /// Reason code the admin gave when suspending the alert, or `None` if the
+    /// alert is not suspended or was suspended before reason codes were recorded.
+    pub suspension_reason: Option<u32>,
     /// Ledger sequence until which the alert is snoozed, or `None` if not snoozed.
     pub snoozed_until_ledger: Option<u32>,
     /// Ledger sequence at which the alert expires, or `None` if not expiring.
@@ -894,6 +914,7 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
+    /// Returns [`ContractError::InvalidTransferRecipient`] if `new_admin` is the current admin.
     pub fn transfer_admin(
         env: Env,
         admin: Address,
@@ -902,6 +923,10 @@ impl AlertRegistry {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
         Self::assert_not_paused(&env)?;
+        // Self-transfer is rejected here too, so a no-op handover cannot clear the guardian.
+        if new_admin == admin {
+            return Err(ContractError::InvalidTransferRecipient);
+        }
         env.storage()
             .instance()
             .set(&instance_key::ADMIN, &new_admin);
@@ -954,6 +979,7 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if `admin` is not the current admin.
+    /// Returns [`ContractError::InvalidTransferRecipient`] if `new_admin` is the current admin.
     ///
     /// # Events
     /// Emits `(Symbol("admin"), Symbol("propose"))` with data
@@ -966,6 +992,11 @@ impl AlertRegistry {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
         Self::assert_not_paused(&env)?;
+        // Proposing a transfer to the current admin is a meaningless pending state
+        // that would clear the guardian on acceptance. Mirrors WatcherRegistry.
+        if new_admin == admin {
+            return Err(ContractError::InvalidTransferRecipient);
+        }
 
         let expires_at_ledger = env
             .ledger()
@@ -2159,10 +2190,19 @@ impl AlertRegistry {
             .persistent()
             .remove(&DataKey::WebhookProposalLedger(config_id));
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("webhook")),
-            (config_id, caller),
-        );
+        // #745: the hash is config that watcher-gating hides (#585), so gated
+        // deployments emit only the redacted version and id.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("webhook")),
+                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("webhook")),
+                (EVENT_SCHEMA_VERSION, config_id, caller, config.webhook_hash.clone()),
+            );
+        }
         Ok(())
     }
 
@@ -2222,7 +2262,7 @@ impl AlertRegistry {
         }
 
         // The live hash is deliberately left untouched until confirmation.
-        config.pending_webhook_hash = Some(webhook_hash);
+        config.pending_webhook_hash = Some(webhook_hash.clone());
         let proposal_key = DataKey::WebhookProposalLedger(config_id);
         env.storage().persistent().set(
             &proposal_key,
@@ -2235,10 +2275,18 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("wh_prop")),
-            (config_id, caller),
-        );
+        // #745: see `alert.webhook` for why gated deployments omit the hash.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_prop")),
+                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_prop")),
+                (EVENT_SCHEMA_VERSION, config_id, caller, webhook_hash),
+            );
+        }
         Ok(())
     }
 
@@ -2326,10 +2374,18 @@ impl AlertRegistry {
 
         Self::persist_alert(&env, config_id, &config);
 
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("wh_conf")),
-            (config_id, caller),
-        );
+        // #745: see `alert.webhook` for why gated deployments omit the hash.
+        if Self::is_watcher_gating_enabled(env.clone()) {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_conf")),
+                (EVENT_SCHEMA_VERSION_REDACTED, config_id, caller),
+            );
+        } else {
+            env.events().publish(
+                (symbol_short!("alert"), symbol_short!("wh_conf")),
+                (EVENT_SCHEMA_VERSION, config_id, caller, config.webhook_hash.clone()),
+            );
+        }
         Ok(())
     }
 
@@ -2594,6 +2650,12 @@ impl AlertRegistry {
 
         Self::assert_owner(&config, &caller)?;
 
+        // No-op transition: leave storage untouched and emit nothing, so
+        // incremental-sync clients do not re-download an unchanged alert.
+        if config.label == label {
+            return Ok(());
+        }
+
         config.label = label;
         config.updated_at = env.ledger().timestamp();
         config.updated_ledger = env.ledger().sequence();
@@ -2739,20 +2801,28 @@ impl AlertRegistry {
 
     /// Remove any alert config from storage (admin only).
     ///
+    /// `reason` must be in `1..=MAX_ADMIN_REASON_CODE` (#738).
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
     /// # Errors
     /// Returns [`ContractError::AlertNotFound`] if `config_id` does not identify an existing alert.
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
+    /// Returns [`ContractError::InvalidAdminReason`] if `reason` is out of range.
+    /// # Events
+    /// Emits `(Symbol("alert"), Symbol("remove"))` with data `(id: u64, caller: Address)`,
+    /// then `(Symbol("alert"), Symbol("admin_rm"))` with data `(id: u64, admin: Address, reason: u32)`.
     pub fn remove_alert_by_admin(
         env: Env,
         admin: Address,
         config_id: u64,
+        reason: u32,
     ) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
         Self::assert_not_paused(&env)?;
+        Self::assert_valid_admin_reason(reason)?;
 
         let config: AlertConfig = env
             .storage()
@@ -2761,6 +2831,10 @@ impl AlertRegistry {
             .ok_or(ContractError::AlertNotFound)?;
 
         Self::remove_alert_record(&env, &config, config_id, &admin);
+        env.events().publish(
+            (symbol_short!("alert"), symbol_short!("admin_rm")),
+            (config_id, admin, reason),
+        );
         Ok(())
     }
 
@@ -2775,6 +2849,9 @@ impl AlertRegistry {
     /// [`AlertRegistry::unlock_alert_by_admin`]. Suspending an alert that is
     /// already suspended does nothing.
     ///
+    /// `reason` must be in `1..=MAX_ADMIN_REASON_CODE` and is stored with the
+    /// suspension, so it is returned as [`AlertStatus::suspension_reason`] (#738).
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
     /// # Errors
@@ -2782,17 +2859,20 @@ impl AlertRegistry {
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
     /// Returns [`ContractError::Paused`] while the contract is paused.
+    /// Returns [`ContractError::InvalidAdminReason`] if `reason` is out of range.
     /// # Events
-    /// Emits `(Symbol("alert"), Symbol("admin_off"))` with data `(id: u64, admin: Address)`
+    /// Emits `(Symbol("alert"), Symbol("admin_off"))` with data `(id: u64, admin: Address, reason: u32)`
     /// when a suspension was applied.
     pub fn deactivate_alert_by_admin(
         env: Env,
         admin: Address,
         config_id: u64,
+        reason: u32,
     ) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
         Self::assert_not_paused(&env)?;
+        Self::assert_valid_admin_reason(reason)?;
 
         let mut config = Self::load_alert(&env, config_id)?;
 
@@ -2804,42 +2884,21 @@ impl AlertRegistry {
             config.updated_ledger = env.ledger().sequence();
             config.revision = config.revision.saturating_add(1);
 
-            env.storage()
-                .persistent()
-                .set(&key, &true);
-            Self::persist_alert(&env, config_id, &config);
-        let was_active = config.active;
-        config.active = false;
-        config.updated_at = env.ledger().timestamp();
-        config.updated_ledger = env.ledger().sequence();
-        config.revision = config.revision.saturating_add(1);
-
-        if was_active {
-            Self::adjust_owner_active_count(&env, &config.owner, -1);
-        }
-
             if was_active {
                 Self::adjust_owner_active_count(&env, &config.owner, -1);
             }
 
-            // Update active count if the alert was active
-            if was_active {
-                let owner = config.owner.clone();
-                let active_count = Self::owner_active_count(&env, &owner);
-                Self::set_owner_active_count(&env, &owner, active_count.saturating_sub(1));
-            }
+            env.storage().persistent().set(&key, &true);
+            env.storage()
+                .persistent()
+                .set(&DataKey::AdminSuspensionReason(config_id), &reason);
+            Self::persist_alert(&env, config_id, &config);
 
             env.events().publish(
                 (symbol_short!("alert"), symbol_short!("admin_off")),
-                (config_id, admin),
+                (config_id, admin, reason),
             );
         }
-// Duplicate decrement removed (#559)
-
-        env.events().publish(
-            (symbol_short!("alert"), symbol_short!("admin_off")),
-            (config_id, admin),
-        );
         Ok(())
     }
 
@@ -2873,6 +2932,9 @@ impl AlertRegistry {
         let key = DataKey::AdminSuspended(config_id);
         if env.storage().persistent().has(&key) {
             env.storage().persistent().remove(&key);
+            env.storage()
+                .persistent()
+                .remove(&DataKey::AdminSuspensionReason(config_id));
             Self::persist_alert(&env, config_id, &config);
             env.events().publish(
                 (symbol_short!("alert"), symbol_short!("admin_on")),
@@ -4064,6 +4126,10 @@ impl AlertRegistry {
                     config,
                     is_currently_active,
                     is_suspended,
+                    suspension_reason: env
+                        .storage()
+                        .persistent()
+                        .get(&DataKey::AdminSuspensionReason(config_id)),
                     snoozed_until_ledger: env
                         .storage()
                         .persistent()
@@ -4874,6 +4940,7 @@ impl AlertRegistry {
             // cleaned up — pruning would otherwise leak a dangling ID into
             // every tag the alert ever had (#778).
             Self::clear_alert_tags(env, owner, id);
+            storage.remove(&DataKey::AdminSuspensionReason(id));
             if let Some(target) = storage.get::<DataKey, Address>(&DataKey::AlertTarget(id)) {
                 storage.remove(&DataKey::AlertTarget(id));
                 // Record target if not already in the list.
@@ -5113,6 +5180,14 @@ impl AlertRegistry {
         tags.len() as u32
     }
 
+    /// Rejects reason codes outside `1..=MAX_ADMIN_REASON_CODE` (#738).
+    fn assert_valid_admin_reason(reason: u32) -> Result<(), ContractError> {
+        if reason == 0 || reason > MAX_ADMIN_REASON_CODE {
+            return Err(ContractError::InvalidAdminReason);
+        }
+        Ok(())
+    }
+
     fn remove_alert_record(env: &Env, config: &AlertConfig, config_id: u64, caller: &Address) {
         Self::clear_pending_transfer(env, config_id);
         let mut tombstone = config.clone();
@@ -5132,6 +5207,9 @@ impl AlertRegistry {
         env.storage()
             .persistent()
             .remove(&DataKey::AdminSuspended(config_id));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::AdminSuspensionReason(config_id));
         env.storage()
             .persistent()
             .remove(&DataKey::Alert(config_id));
@@ -5226,6 +5304,10 @@ impl AlertRegistry {
         let suspended_key = DataKey::AdminSuspended(config_id);
         if storage.has(&suspended_key) {
             storage.extend_ttl(&suspended_key, ttl, ttl);
+        }
+        let suspension_reason_key = DataKey::AdminSuspensionReason(config_id);
+        if storage.has(&suspension_reason_key) {
+            storage.extend_ttl(&suspension_reason_key, ttl, ttl);
         }
         // Side keys must outlive the alert, or tags/snooze/expiry and a staged
         // webhook proposal silently vanish before the alert does.
@@ -5985,7 +6067,7 @@ mod tests_legacy {
             &vec![&env, str(&env, "rule:mint")],
         );
 
-        client.remove_alert_by_admin(&admin, &id);
+        client.remove_alert_by_admin(&admin, &id, &1u32);
         assert!(client.get_alert(&owner, &id).is_none());
     }
 
@@ -6347,7 +6429,7 @@ mod tests_legacy {
             &vec![&env, str(&env, "rule:transfer")],
         );
 
-        client.remove_alert_by_admin(&new_admin, &id);
+        client.remove_alert_by_admin(&new_admin, &id, &1u32);
     }
 
     #[test]
@@ -7356,7 +7438,7 @@ mod tests_legacy {
         // old admin can no longer perform admin actions
         assert_eq!(
             client
-                .try_remove_alert_by_admin(&admin, &id)
+                .try_remove_alert_by_admin(&admin, &id, &1u32)
                 .unwrap_err()
                 .unwrap(),
             ContractError::Unauthorized
@@ -7397,7 +7479,7 @@ mod tests_legacy {
             &vec![&env, str(&env, "rule:transfer")],
         );
         assert_eq!(
-            client.try_remove_alert_by_admin(&new_admin, &id).unwrap(),
+            client.try_remove_alert_by_admin(&new_admin, &id, &1u32).unwrap(),
             Ok(())
         );
     }
@@ -7422,7 +7504,7 @@ mod tests_legacy {
         );
         assert_eq!(
             client
-                .try_remove_alert_by_admin(&admin, &id)
+                .try_remove_alert_by_admin(&admin, &id, &1u32)
                 .unwrap_err()
                 .unwrap(),
             ContractError::Unauthorized
@@ -8234,7 +8316,7 @@ mod tests_legacy {
             &vec![&env, str(&env, "rule:transfer")],
         );
         env.set_auths(&[]);
-        client.remove_alert_by_admin(&admin, &id);
+        client.remove_alert_by_admin(&admin, &id, &1u32);
     }
 
     #[test]

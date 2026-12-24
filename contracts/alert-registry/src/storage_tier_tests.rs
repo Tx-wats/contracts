@@ -130,7 +130,7 @@ fn roundtrip_admin_suspended() {
         &rules(&env),
     );
     assert!(!client.is_alert_suspended(&id));
-    client.deactivate_alert_by_admin(&admin, &id);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
     assert!(client.is_alert_suspended(&id));
     client.unlock_alert_by_admin(&admin, &id);
     assert!(!client.is_alert_suspended(&id));

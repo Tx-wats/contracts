@@ -53,6 +53,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope reads and deletes now use persistent storage, matching writes. Previously they used instance storage, so stored scopes were never read back.
 - No data rewrite is needed. Legacy empty `WatcherScope` entries remain unrestricted. Watchers whose scope was emptied before this release must be re-scoped if they should be restricted to none. See `docs/adr/0003-watcher-scopes.md`.
 
+### Changed — admin suspension and removal take a reason code (#738)
+
+- **Breaking:** `deactivate_alert_by_admin(admin, config_id, reason)` and
+  `remove_alert_by_admin(admin, config_id, reason)` take a `reason: u32` in
+  `1..=MAX_ADMIN_REASON_CODE` (4): `1` spam, `2` abuse, `3` policy violation,
+  `4` other. Anything else returns the new `InvalidAdminReason` (41).
+- `alert.admin_off` data is now `(id, admin, reason)`. Admin removal additionally
+  emits `alert.admin_rm` with `(id, admin, reason)`, after the unchanged `alert.remove`.
+- `AlertStatus` has a new `suspension_reason: Option<u32>` field. It is `None` for
+  suspensions made before this change. Unlocking clears it.
+
+### Changed — webhook rotation events carry the hash (#745)
+
+- `alert.webhook`, `alert.wh_prop` and `alert.wh_conf` now lead with a schema
+  version. Ungated deployments include the webhook hash (new live hash, or the
+  staged hash for `wh_prop`), so indexers need not re-read the alert. Gated
+  deployments omit the hash, which watcher-gating keeps private (#585).
+- `EVENT_SCHEMA_VERSION` is bumped from `3` to `4`.
+
 ### Fixed — alert-registry error-code collisions
 
 ### Changed — alert-registry expiry reads are gated
