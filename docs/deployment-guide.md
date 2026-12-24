@@ -69,7 +69,10 @@ ALL TESTNET CONTRACT INSTANCES ARE LIVE
 
 ## 4. Remediation: Recovery from a Testnet Reset
 
-When the liveness check fails or an SDF testnet reset occurs, follow these steps to redeploy and update all systems:
+When the liveness check fails or an SDF testnet reset occurs, follow these steps to redeploy and update all systems.
+
+### Step 0: Confirm the Failure Is a Reset
+Open the failed workflow run and check the cause before redeploying. An RPC outage (a failed `getHealth` or a request error) is transient: re-run the workflow with `workflow_dispatch`, or run `./scripts/check-testnet-deployments.sh`, once the RPC recovers. Continue only if the check reports a contract instance as missing. If an instance is only archived, restore its TTL instead of redeploying.
 
 ### Step 1: Fund Deployer Account
 Ensure your Stellar deployer key is funded on testnet via Friendbot:
