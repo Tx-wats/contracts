@@ -186,6 +186,19 @@ jobs:
           [[ "$ON_CHAIN_HASH" == "$NEW_HASH" ]] || { echo "on-chain hash $ON_CHAIN_HASH != expected $NEW_HASH" >&2; exit 1; }
           echo "upgrade OK: on-chain wasm hash $ON_CHAIN_HASH"
 
+      - name: Run deploy.sh --no-gating against local quickstart
+        env:
+          NETWORK: local
+          RPC_URL: http://localhost:8000/soroban-rpc
+          NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
+          FRIENDBOT_URL: http://localhost:8000/friendbot
+          STELLAR_IDENTITY: deployer
+          IDENTITY: deployer
+        run: |
+          set -o pipefail
+          # deploy.sh asserts get_watcher_registry is unset when --no-gating is passed
+          bash scripts/deploy.sh --no-gating | tee "$RUNNER_TEMP/deploy-no-gating.log"
+
       - name: Tear down quickstart
         if: always()
         run: |

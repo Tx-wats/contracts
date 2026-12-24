@@ -133,11 +133,20 @@ ALERT_WATCHREG=$(stellar contract invoke \
   --rpc-url "$RPC_URL" \
   --network-passphrase "$NETWORK_PASSPHRASE" \
   -- get_watcher_registry)
-if [[ "$ALERT_WATCHREG" != *"$WATCHER_ID"* ]]; then
-  echo "Error: Alert Registry watcher verification failed (expected $WATCHER_ID, got $ALERT_WATCHREG)" >&2
-  exit 1
+if [ "$NO_GATING" = true ]; then
+  # get_watcher_registry returns Option::None (printed as null) when gating is off.
+  if [[ -n "$ALERT_WATCHREG" && "$ALERT_WATCHREG" != "null" ]]; then
+    echo "Error: Alert Registry has a watcher registry configured despite --no-gating (got $ALERT_WATCHREG)" >&2
+    exit 1
+  fi
+  echo "    Gated WatcherRegistry: none (--no-gating)"
+else
+  if [[ "$ALERT_WATCHREG" != *"$WATCHER_ID"* ]]; then
+    echo "Error: Alert Registry watcher verification failed (expected $WATCHER_ID, got $ALERT_WATCHREG)" >&2
+    exit 1
+  fi
+  echo "    Gated WatcherRegistry: $ALERT_WATCHREG"
 fi
-echo "    Gated WatcherRegistry: $ALERT_WATCHREG"
 
 echo ""
 echo "==> Update DEPLOYMENTS.md with the addresses and hashes above."
