@@ -45,6 +45,25 @@ require_contract_args
 WASM="$(wasm_path "$CONTRACT")"
 resolve_network
 
+# Refuse to act on a contract whose on-chain Name metadata differs from the
+# target crate's. Without this, a swapped --contract-id could receive another
+# contract's WASM (e.g. AlertRegistry code installed over WatcherRegistry).
+EXPECTED_NAME=$(sed -n 's/^contractmeta!(key = "Name", val = "\([^"]*\)");/\1/p' "contracts/$CONTRACT/src/lib.rs")
+if [[ -z "$EXPECTED_NAME" ]]; then
+  echo "Error: could not read the Name contractmeta from contracts/$CONTRACT/src/lib.rs" >&2
+  exit 1
+fi
+DEPLOYED_NAME=$(stellar contract info meta \
+  --id "$CONTRACT_ID" \
+  --network "$NETWORK" \
+  --rpc-url "$RPC_URL" \
+  --network-passphrase "$NETWORK_PASSPHRASE" \
+  | grep -E '^"?Name"?' | head -n 1 | sed -E 's/^"?Name"?:?[[:space:]]*//; s/[",[:space:]]//g' || true)
+if [[ "$DEPLOYED_NAME" != "$EXPECTED_NAME" ]]; then
+  echo "Error: contract $CONTRACT_ID reports Name '${DEPLOYED_NAME:-<none>}', but --contract $CONTRACT expects '$EXPECTED_NAME'. Refusing to continue." >&2
+  exit 1
+fi
+
 IDENTITY="${STELLAR_IDENTITY:-deployer}"
 ADMIN="${ADMIN_ADDRESS:-$(stellar keys address "$IDENTITY")}"
 
