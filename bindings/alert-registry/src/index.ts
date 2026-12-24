@@ -19,6 +19,12 @@ import { networks as generatedNetworks } from "../dist/index.js";
 // ── Re-export everything from the generated bindings ─────────────────────────
 export * from "../dist/index.js";
 
+// ── Typed error code map ──────────────────────────────────────────────────────
+export * from "./errors.js";
+
+// ── Typed event decoders ──────────────────────────────────────────────────────
+export * from "./events.js";
+
 // ── Network address map ───────────────────────────────────────────────────────
 // DEPLOYMENTS.md is the source of truth. The testnet contract ID comes from the
 // generated bindings, which were built from the address resolved out of it.
@@ -47,3 +53,22 @@ export const networks = {
     rpcUrl: "",
   },
 } as const satisfies Record<NetworkName, NetworkConfig>;
+
+/**
+ * Look up a network's configuration, rejecting placeholder entries.
+ *
+ * `networks.mainnet` ships with an empty `contractId`/`rpcUrl` until the
+ * AlertRegistry is deployed there (see DEPLOYMENTS.md). Without this guard,
+ * building a `Client` against that placeholder fails deep inside the
+ * Stellar SDK with an opaque error. This throws a clear, named error instead.
+ */
+export function getNetwork(name: NetworkName): NetworkConfig {
+  const config = networks[name];
+  if (!config.contractId || !config.rpcUrl) {
+    throw new Error(
+      `AlertRegistry is not deployed on "${name}" yet (empty contractId/rpcUrl placeholder). ` +
+        `See DEPLOYMENTS.md for current deployment status.`,
+    );
+  }
+  return config;
+}

@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **(#761)** `setGuardian({ admin, guardian })` now takes `guardian: string | null` instead of a required `string`, matching `@tx-wats/watcher-registry-bindings`' existing shape. `clearGuardian({ admin })` is deprecated in favor of `setGuardian({ admin, guardian: null })`.
 
 ### Added
+- `ALERT_ERROR_CODES` and `decodeError(code)` exported from `src/errors.ts`, mapping the unambiguous `ContractError` discriminants to their variant names. Codes 24-28 and 34-36 are deliberately omitted: the contract's `ContractError` enum currently assigns several of those values to more than one variant name, a pre-existing bug. (#770)
+- `decodeEvent(topics, data)` and per-event typed decoders exported from `src/events.ts`, covering every event the contract emits, including both the full and watcher-gated-redacted shapes of `alert.register`. (#771)
+- `getNetwork(name)` exported from `src/index.ts`, rejecting the empty `mainnet` contractId/rpcUrl placeholder with a clear error instead of failing deep inside the SDK. (#769)
 - `renewAlertTtlFor({ caller, config_id, ttl })` and `getPruneCursor({ owner })`; `bumpAlert` and `renewAlertTtlFor` can fail with `InvalidTtl` (error 26). (#372, #373, #374)
 - `pruneExpiredAlerts({ owner })` now examines at most 50 index entries per call and resumes from a cursor; call again while `getPruneCursor` returns a value. (#374)
 - `getPendingAdminTransfer()` and `RegistryConfiguration.pending_admin`. (#369)

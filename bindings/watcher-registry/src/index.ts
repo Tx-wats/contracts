@@ -47,6 +47,12 @@
 // contract error code; the corresponding error type is re-exported below.
 export * from "./watcher_registry.js";
 
+// ── Typed error code map ──────────────────────────────────────────────────────
+export * from "./errors.js";
+
+// ── Typed event decoders ──────────────────────────────────────────────────────
+export * from "./events.js";
+
 // ── Governance helpers ────────────────────────────────────────────────────────
 // Thin, hand-maintained wrappers over the generated client so consumers get a
 // stable, documented surface for the guardian role and the timelock-delay
@@ -213,3 +219,22 @@ export const networks = {
     rpcUrl: "",
   },
 } as const satisfies Record<NetworkName, NetworkConfig>;
+
+/**
+ * Look up a network's configuration, rejecting placeholder entries.
+ *
+ * `networks.mainnet` ships with an empty `contractId`/`rpcUrl` until the
+ * WatcherRegistry is deployed there (see DEPLOYMENTS.md). Without this
+ * guard, building a `Client` against that placeholder fails deep inside the
+ * Stellar SDK with an opaque error. This throws a clear, named error instead.
+ */
+export function getNetwork(name: NetworkName): NetworkConfig {
+  const config = networks[name];
+  if (!config.contractId || !config.rpcUrl) {
+    throw new Error(
+      `WatcherRegistry is not deployed on "${name}" yet (empty contractId/rpcUrl placeholder). ` +
+        `See DEPLOYMENTS.md for current deployment status.`,
+    );
+  }
+  return config;
+}

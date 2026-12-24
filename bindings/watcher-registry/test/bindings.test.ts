@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 
 // The watcher-registry has a hand-maintained src/index.ts that re-exports
 // from the generated bindings and adds a networks config map.
-import { Client, networks } from "../src/index.js";
+import { Client, networks, getNetwork } from "../src/index.js";
 import {
   setGuardian,
   proposeAdminAction,
@@ -170,5 +170,13 @@ describe("WatcherRegistry bindings", () => {
       const sentArgs = mock.setTimelockDelay.mock.calls[0][0];
       expect(typeof sentArgs.delay_ledgers).toBe("number");
     });
+  });
+
+  it("getNetwork returns the testnet config", () => {
+    expect(getNetwork("testnet")).toEqual(testnetConfig);
+  });
+
+  it("getNetwork rejects the empty mainnet placeholder", () => {
+    expect(() => getNetwork("mainnet")).toThrow(/not deployed on "mainnet"/);
   });
 });
