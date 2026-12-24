@@ -39,6 +39,9 @@ mod regression_tests;
 mod upgrade_tests;
 #[cfg(test)]
 mod resource_limit_tests;
+#[cfg(test)]
+#[path = "storage_tier_tests.rs"]
+mod storage_tier_tests;
 
 // ── TTL constants ─────────────────────────────────────────────────────────────
 
@@ -4385,6 +4388,12 @@ impl AlertRegistry {
             storage.remove(&DataKey::AlertActive(id));
             storage.remove(&DataKey::PendingTransfer(id));
             storage.remove(&DataKey::AdminSuspended(id));
+            // A pruned (expired) alert's own `AlertTags` entry can still be
+            // sitting in storage even though `Alert(id)` is gone, and the
+            // reverse `TagIndex` entries it seeded are otherwise never
+            // cleaned up — pruning would otherwise leak a dangling ID into
+            // every tag the alert ever had (#778).
+            Self::clear_alert_tags(env, id);
             if let Some(target) = storage.get::<DataKey, Address>(&DataKey::AlertTarget(id)) {
                 storage.remove(&DataKey::AlertTarget(id));
                 // Record target if not already in the list.
@@ -4641,6 +4650,9 @@ impl AlertRegistry {
         env.storage()
             .persistent()
             .remove(&DataKey::AlertExpiry(config_id));
+        // Drop this alert from every tag's `TagIndex`, not just its own
+        // `AlertTags` entry — otherwise the reverse index keeps a dangling ID
+        // for a removed alert forever (#778).
         Self::clear_alert_tags(env, config_id);
         env.storage()
             .persistent()

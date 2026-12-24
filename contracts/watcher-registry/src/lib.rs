@@ -2090,11 +2090,11 @@ impl WatcherRegistry {
     /// Delete the [`WatcherInfo`] and [`WatcherScope`] entries for `watcher`,
     /// so a re-registered address starts with no metadata and no scope.
     ///
-    /// Both entries live in **persistent** storage (see
-    /// [`WatcherRegistry::set_watcher_info`] and
-    /// [`WatcherRegistry::set_watcher_scope`]), so they must be removed from
-    /// the same tier — removing from instance storage would silently no-op
-    /// and leave the real entries (and their TTL) behind.
+    /// Both entries are written to **persistent** storage by
+    /// [`WatcherRegistry::set_watcher_info`]/[`WatcherRegistry::set_watcher_scope`]
+    /// (per their `DataKey` doc comments), so they must be removed from the
+    /// same tier — removing them from instance storage would silently leave
+    /// the persistent entries in place for a re-registered watcher (#777).
     fn delete_watcher_metadata(env: &Env, watcher: &Address) {
         env.storage()
             .persistent()
@@ -2219,11 +2219,11 @@ impl WatcherRegistry {
     /// Load the scope set configured for `watcher`, or an empty vec
     /// (unrestricted) if none has been set.
     ///
-    /// [`WatcherRegistry::set_watcher_scope`] writes this entry to
-    /// **persistent** storage (see [`DataKey::WatcherScope`]'s own doc
-    /// comment), so this must read from the same tier — reading from
-    /// instance storage would always observe "no scope set" regardless of
-    /// what was actually configured.
+    /// [`WatcherRegistry::set_watcher_scope`] writes to **persistent**
+    /// storage; reading from instance storage here previously made this
+    /// always report "unrestricted" regardless of what was actually set,
+    /// silently defeating [`WatcherRegistry::is_watcher_authorized_for`]'s
+    /// per-contract scoping (#777).
     fn load_watcher_scope(env: &Env, watcher: &Address) -> Vec<Address> {
         env.storage()
             .persistent()
@@ -2264,6 +2264,10 @@ impl WatcherRegistry {
 #[cfg(test)]
 #[path = "regression_tests.rs"]
 mod regression_tests;
+
+#[cfg(test)]
+#[path = "storage_tier_tests.rs"]
+mod storage_tier_tests;
 
 #[cfg(test)]
 mod proptests;

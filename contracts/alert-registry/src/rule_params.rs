@@ -99,4 +99,37 @@ mod tests {
         assert_eq!(parse_min_param(b"rule:transfer:max=5", &BASES), None);
         assert_eq!(parse_min_param(b"rule:transfer:min=5:min=6", &BASES), None);
     }
+
+    // `base_descriptor` had no direct unit test before #776 even though it is
+    // used in `lib.rs` for duplicate-rule detection (#577) — only reachable
+    // indirectly through whatever integration test happens to register a
+    // parameterized rule alongside its bare form. Covering it directly here
+    // also exercises the same length/suffix boundary `parse_min_param` does,
+    // plus the one branch that is genuinely unique to it: requiring the
+    // amount to actually parse before returning the base (#577's own
+    // "`N = 0` still counts as a duplicate" rule, and the inverse: a
+    // malformed amount must not count as one).
+    #[test]
+    fn base_descriptor_matches_recognized_parameterized_rules() {
+        assert_eq!(
+            base_descriptor(b"rule:transfer:min=10000", &BASES),
+            Some("rule:transfer")
+        );
+        // N = 0 still counts as the base descriptor for duplicate purposes (#577).
+        assert_eq!(base_descriptor(b"rule:burn:min=0", &BASES), Some("rule:burn"));
+    }
+
+    #[test]
+    fn base_descriptor_rejects_unrecognized_or_malformed_rules() {
+        // Unrecognized base.
+        assert_eq!(base_descriptor(b"rule:mint:min=5", &BASES), None);
+        // Bare descriptor, no `:min=` suffix at all.
+        assert_eq!(base_descriptor(b"rule:transfer", &BASES), None);
+        // Suffix present but the amount itself is malformed — unlike
+        // `parse_min_param`, which only needs the suffix to shape-match,
+        // `base_descriptor` must also require the amount to actually parse.
+        assert_eq!(base_descriptor(b"rule:transfer:min=", &BASES), None);
+        assert_eq!(base_descriptor(b"rule:transfer:min=01", &BASES), None);
+        assert_eq!(base_descriptor(b"rule:transfer:min=-5", &BASES), None);
+    }
 }
