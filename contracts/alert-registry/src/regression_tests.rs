@@ -1596,6 +1596,7 @@ fn test_regression_every_mutator_rejects_while_paused() {
                         label: str(&env, "D"),
                         webhook_hash: hash64(&env),
                         rules: rules.clone(),
+                        ttl: None,
                     },
                 ])
                 .unwrap_err()
@@ -2110,6 +2111,7 @@ fn test_regression_empty_rules_are_rejected() {
         label: str(&env, "B"),
         webhook_hash: hash64(&env),
         rules: vec![&env],
+        ttl: None,
     };
     assert_eq!(
         client

@@ -3384,6 +3384,7 @@ fn alert_input(env: &Env, owner: &Address, target: &Address, label: &str) -> Ale
         label: str(env, label),
         webhook_hash: hash64(env),
         rules: vec![env],
+        ttl: None,
     }
 }
 

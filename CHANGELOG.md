@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — per-alert lifetime at registration (alert-registry)
+
+- **`register_alert_with_ttl`** (#735) registers an alert that stays alive for
+  `ttl` ledgers, between `DEFAULT_TTL` and `MAX_TTL`, instead of needing a renewal
+  about a day later. `ttl: None` keeps the `DEFAULT_TTL` behavior of `register_alert`.
+- **`AlertInput`** gains `ttl: Option<u32>`, honored by `batch_register_alert`.
+  Existing `AlertInput` literals must add `ttl: None`.
+
 ### Added — paginated alert status by owner (alert-registry)
 
 - **`get_alert_status_by_owner_paginated`** (#744) returns a page of `AlertStatus`
