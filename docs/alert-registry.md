@@ -1332,6 +1332,8 @@ Returns the global live-alert ceiling, or `0` if none is set.
 
 Sets a ceiling on how many live alerts may target a single `target_contract`, summed over all owners. A value of `0` disables the limit. Registering an alert, or retargeting one with [`update_target_contract`](#update_target_contract), fails with `ContractAlertLimitExceeded` (code 14) when the target is full.
 
+This ceiling is shared by every owner, so it does not stop one owner from taking all of it. Independently of this limit, a single owner may hold at most `MAX_ALERTS_PER_OWNER_PER_CONTRACT` (32) alerts against one target; registrations, retargets and transfers beyond that fail with `OwnerContractLimitExceeded` (code 43). The cap is fixed in the contract and is not admin-configurable. Expired alerts count toward it until `prune_expired_alerts` removes them. It is a per-account cap: an attacker can still spread alerts across many owner addresses, so the admin per-contract limit remains the backstop for a fully determined attacker.
+
 **Requires auth:** `admin`
 
 **Parameters**
@@ -1532,6 +1534,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `InvalidTtl` | 26 | `bump_alert` called with a TTL below `DEFAULT_TTL`, or `renew_alert_ttl_for` called with a TTL outside `DEFAULT_TTL..=MAX_TTL` |
 | `AdminTransferExpired` | 34 | `accept_admin_transfer` called after the proposal's `ADMIN_TRANSFER_EXPIRY_LEDGERS` (120,960 ledgers) have elapsed |
 | `IndexFull` | 40 | `register_alert`, `accept_alert_transfer`, or retarget would grow the owner's or target contract's index past `MAX_INDEX_ENTRIES` (4,096). Call `prune_owner_index` or `prune_contract_index` to drop expired IDs |
+| `OwnerContractLimitExceeded` | 43 | `register_alert`, `update_target_contract`, or `accept_alert_transfer` would give the owner more than `MAX_ALERTS_PER_OWNER_PER_CONTRACT` (32) alerts against one target contract. Call `prune_expired_alerts` to release slots held by expired alerts, or remove alerts |
 
 ---
 

@@ -5,6 +5,7 @@
 use crate::AlertRegistry;
 use crate::AlertRegistryClient;
 use crate::ContractError;
+use crate::MAX_ALERTS_PER_OWNER_PER_CONTRACT;
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, Events as _, Ledger as _},
@@ -2667,4 +2668,124 @@ fn test_regression_accept_alert_transfer_clears_pending_webhook() {
     let (_, _, _, _, _, _, _, cleared_again): (u32, u64, Address, Address, u32, bool, bool, bool) =
         FromVal::from_val(&env, &data);
     assert!(!cleared_again);
+}
+
+// ── #731: one owner cannot exhaust a target contract's alert quota ───────────
+
+/// Adversarial test for #731: an attacker filling a target up to the
+/// per-owner-per-target cap cannot block other owners from watching it, cannot
+/// retarget alerts into it, and frees a slot when one of its alerts is removed.
+#[test]
+fn test_adversarial_owner_cannot_monopolise_target_contract() {
+    let (env, _admin, client) = setup();
+    let attacker = Address::generate(&env);
+    let victim = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+
+    let first =
+        client.register_alert(&attacker, &target, &str(&env, "a0"), &hash64(&env), &rules);
+    for _ in 1..MAX_ALERTS_PER_OWNER_PER_CONTRACT {
+        client.register_alert(&attacker, &target, &str(&env, "spam"), &hash64(&env), &rules);
+    }
+
+    // At the cap, the attacker's next registration on the target is rejected.
+    assert_eq!(
+        client
+            .try_register_alert(&attacker, &target, &str(&env, "over"), &hash64(&env), &rules)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::OwnerContractLimitExceeded
+    );
+
+    // A different owner can still watch the same target.
+    client.register_alert(&victim, &target, &str(&env, "victim"), &hash64(&env), &rules);
+    assert_eq!(
+        client.get_active_contract_alert_count(&target),
+        MAX_ALERTS_PER_OWNER_PER_CONTRACT + 1
+    );
+
+    // The attacker cannot move an alert it owns elsewhere into the full target.
+    let elsewhere = Address::generate(&env);
+    let parked =
+        client.register_alert(&attacker, &elsewhere, &str(&env, "park"), &hash64(&env), &rules);
+    assert_eq!(
+        client
+            .try_update_target_contract(&attacker, &parked, &target)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::OwnerContractLimitExceeded
+    );
+    assert_eq!(
+        client.get_alert(&attacker, &parked).unwrap().target_contract,
+        elsewhere
+    );
+
+    // Removing one of its alerts on the target frees a slot.
+    client.remove_alert(&attacker, &first);
+    client.register_alert(&attacker, &target, &str(&env, "again"), &hash64(&env), &rules);
+}
+
+/// Adversarial test for #731: accepting a transfer must not push the recipient
+/// past the per-owner-per-target cap, and the alert stays with its sender.
+#[test]
+fn test_adversarial_transfer_cannot_push_recipient_past_target_cap() {
+    let (env, _admin, client) = setup();
+    let attacker = Address::generate(&env);
+    let victim = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+
+    for _ in 0..MAX_ALERTS_PER_OWNER_PER_CONTRACT {
+        client.register_alert(&attacker, &target, &str(&env, "spam"), &hash64(&env), &rules);
+    }
+    let gift = client.register_alert(&victim, &target, &str(&env, "gift"), &hash64(&env), &rules);
+
+    client.propose_alert_transfer(&victim, &gift, &attacker);
+    assert_eq!(
+        client
+            .try_accept_alert_transfer(&attacker, &gift)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::OwnerContractLimitExceeded
+    );
+    assert_eq!(client.get_alert(&victim, &gift).unwrap().owner, victim);
+}
+
+/// Adversarial test for #731: alerts that expire without being removed keep
+/// their owner-per-target slots until `prune_expired_alerts` releases them.
+#[test]
+fn test_owner_contract_slots_released_by_prune() {
+    let (env, _admin, client) = setup();
+    let attacker = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+
+    let mut ids = vec![&env];
+    for _ in 0..MAX_ALERTS_PER_OWNER_PER_CONTRACT {
+        ids.push_back(client.register_alert(
+            &attacker,
+            &target,
+            &str(&env, "spam"),
+            &hash64(&env),
+            &rules,
+        ));
+    }
+    for id in ids.iter() {
+        expire_alert_record(&env, &client, id);
+    }
+
+    assert_eq!(
+        client
+            .try_register_alert(&attacker, &target, &str(&env, "over"), &hash64(&env), &rules)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::OwnerContractLimitExceeded
+    );
+
+    assert_eq!(
+        client.prune_expired_alerts(&attacker),
+        MAX_ALERTS_PER_OWNER_PER_CONTRACT
+    );
+    client.register_alert(&attacker, &target, &str(&env, "after"), &hash64(&env), &rules);
 }

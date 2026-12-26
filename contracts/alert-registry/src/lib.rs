@@ -258,6 +258,11 @@ pub enum DataKey {
     /// [`AlertRegistry::clear_owner_alert_limit`]. Absent means the owner uses
     /// the global limit. A stored `0` means the owner is unlimited.
     OwnerAlertLimit(Address),
+    /// Number of alerts `owner` currently holds against `target` (not removed;
+    /// expired alerts count until they are pruned). Incremented and decremented
+    /// alongside [`DataKey::ContractIndex`] and enforced against
+    /// [`MAX_ALERTS_PER_OWNER_PER_CONTRACT`] (#731). Absent means zero.
+    OwnerContractCount(Address, Address),
 }
 
 /// Keys of the entries in the contract's **instance** storage that are stored
@@ -339,6 +344,17 @@ pub const MAX_WEBHOOK_ROTATIONS_PER_CALL: u32 = 50;
 /// and entry overhead are counted. `4_096` IDs is about 48 KiB, leaving headroom
 /// for those fixed costs.
 pub const MAX_INDEX_ENTRIES: u32 = 4_096;
+
+/// Maximum number of alerts a single owner may hold against one target contract
+/// ([`DataKey::OwnerContractCount`]). Registrations, retargets and transfers that
+/// would take an owner past this are rejected with
+/// [`ContractError::OwnerContractLimitExceeded`].
+///
+/// This bounds how much of one target's [`DataKey::ContractIndex`] and of its
+/// per-contract alert limit a single owner can consume, so one account cannot
+/// make a target unwatchable for everyone else (#731). It is independent of the
+/// admin-configurable per-contract limit, which is unlimited (`0`) by default.
+pub const MAX_ALERTS_PER_OWNER_PER_CONTRACT: u32 = 32;
 
 /// Largest admin reason code accepted by [`AlertRegistry::deactivate_alert_by_admin`]
 /// and [`AlertRegistry::remove_alert_by_admin`] (#738). Valid codes are
@@ -493,6 +509,10 @@ pub enum ContractError {
     /// `update_label` when the label contains a byte outside printable ASCII
     /// (control characters, DEL, or any non-ASCII UTF-8 byte).
     InvalidLabel = 42,
+    /// Returned when registering, retargeting or accepting an alert would take the
+    /// owner past [`MAX_ALERTS_PER_OWNER_PER_CONTRACT`] alerts against one target.
+    /// Pruning expired alerts (`prune_expired_alerts`) frees slots.
+    OwnerContractLimitExceeded = 43,
 }
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -1845,6 +1865,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::InvalidLabel`] if `label` contains anything other than printable ASCII.
     /// Returns [`ContractError::OwnerAlertLimitExceeded`] if the owner is at the configured per-owner alert limit.
     /// Returns [`ContractError::ContractAlertLimitExceeded`] if the target contract is at the configured per-contract alert limit.
+    /// Returns [`ContractError::OwnerContractLimitExceeded`] if the owner already holds [`MAX_ALERTS_PER_OWNER_PER_CONTRACT`] alerts against the target.
     /// Returns [`ContractError::GlobalAlertLimitExceeded`] if the registry is at the configured global alert-count ceiling.
     /// Returns [`ContractError::TooManyRules`] if `rules` exceeds [`MAX_RULES_PER_ALERT`].
     /// Returns [`ContractError::TooManyRules`] if `rules` exceeds the 50-rule maximum.
@@ -1877,6 +1898,7 @@ impl AlertRegistry {
         Self::assert_global_alert_limit(&env)?;
         Self::assert_per_owner_limit(&env, &owner)?;
         Self::assert_per_contract_limit(&env, &target_contract)?;
+        Self::assert_owner_contract_limit(&env, &owner, &target_contract)?;
 
         let id = Self::next_id(&env);
         let now = env.ledger().timestamp();
@@ -1898,6 +1920,7 @@ impl AlertRegistry {
 
         Self::push_owner_index(&env, &owner, id)?;
         Self::push_contract_index(&env, &target_contract, id)?;
+        Self::adjust_owner_contract_count(&env, &owner, &target_contract, 1);
         Self::persist_alert(&env, id, &config);
         // New alerts start active, so seed the O(1) active counter (#385).
         Self::adjust_owner_active_count(&env, &owner, 1);
@@ -3064,6 +3087,8 @@ impl AlertRegistry {
     /// Returns [`ContractError::TransferExpired`] if the transfer is past its expiry ledger.
     /// Returns [`ContractError::OwnerAlertLimitExceeded`] if `new_owner` is already at the
     /// per-owner alert limit.
+    /// Returns [`ContractError::OwnerContractLimitExceeded`] if `new_owner` already holds
+    /// [`MAX_ALERTS_PER_OWNER_PER_CONTRACT`] alerts against the alert's target.
     /// Returns [`ContractError::Paused`] while the contract is paused.
     ///
     /// The recipient does not inherit the previous owner's tags, snooze,
@@ -3098,6 +3123,7 @@ impl AlertRegistry {
         // registering one; otherwise colluding accounts could pile any number
         // of alerts onto one owner (#200).
         Self::assert_per_owner_limit(&env, &new_owner)?;
+        Self::assert_owner_contract_limit(&env, &new_owner, &config.target_contract)?;
 
         let old_owner = config.owner.clone();
         config.owner = new_owner.clone();
@@ -3108,6 +3134,8 @@ impl AlertRegistry {
         Self::clear_pending_transfer(&env, config_id);
         Self::remove_from_owner_index(&env, &old_owner, config_id);
         Self::push_owner_index(&env, &new_owner, config_id)?;
+        Self::adjust_owner_contract_count(&env, &old_owner, &config.target_contract, -1);
+        Self::adjust_owner_contract_count(&env, &new_owner, &config.target_contract, 1);
         // Migrate the active counter with the alert so both owners' O(1)
         // `get_active_alert_count` stay correct (#385).
         if config.active {
@@ -4381,6 +4409,8 @@ impl AlertRegistry {
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the alert owner.
     /// Returns [`ContractError::ContractAlertLimitExceeded`] if `new_target` is
     /// already at the per-contract alert limit.
+    /// Returns [`ContractError::OwnerContractLimitExceeded`] if the owner already
+    /// holds [`MAX_ALERTS_PER_OWNER_PER_CONTRACT`] alerts against `new_target`.
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("retarget"))` with data
@@ -4408,6 +4438,7 @@ impl AlertRegistry {
         // Retargeting to the current target takes no extra slot.
         if new_target != config.target_contract {
             Self::assert_per_contract_limit(&env, &new_target)?;
+            Self::assert_owner_contract_limit(&env, &config.owner, &new_target)?;
         }
 
         let old_target = config.target_contract.clone();
@@ -4420,6 +4451,8 @@ impl AlertRegistry {
         // persist_alert extends the new target's index.
         Self::remove_from_contract_index(&env, &old_target, config_id);
         Self::push_contract_index(&env, &new_target, config_id)?;
+        Self::adjust_owner_contract_count(&env, &config.owner, &old_target, -1);
+        Self::adjust_owner_contract_count(&env, &config.owner, &new_target, 1);
         Self::persist_alert(&env, config_id, &config);
         // A recipient agreed to take the alert as it was; a different target
         // is a different alert, so any pending transfer must be re-proposed.
@@ -5036,6 +5069,9 @@ impl AlertRegistry {
             storage.remove(&DataKey::AdminSuspensionReason(id));
             if let Some(target) = storage.get::<DataKey, Address>(&DataKey::AlertTarget(id)) {
                 storage.remove(&DataKey::AlertTarget(id));
+                // Expired alerts never went through `remove_alert_record`, so
+                // their owner-per-target slot is released here (#731).
+                Self::adjust_owner_contract_count(env, owner, &target, -1);
                 // Record target if not already in the list.
                 let mut found = false;
                 for t in targets.iter() {
@@ -5096,6 +5132,42 @@ impl AlertRegistry {
         }
 
         Ok(())
+    }
+
+    /// Reject an alert that would take `owner` past
+    /// [`MAX_ALERTS_PER_OWNER_PER_CONTRACT`] alerts against `target_contract`.
+    /// Enforced independently of the admin-set per-contract limit (#731).
+    fn assert_owner_contract_limit(
+        env: &Env,
+        owner: &Address,
+        target_contract: &Address,
+    ) -> Result<(), ContractError> {
+        let key = DataKey::OwnerContractCount(owner.clone(), target_contract.clone());
+        let count: u32 = env.storage().persistent().get(&key).unwrap_or(0);
+        if count >= MAX_ALERTS_PER_OWNER_PER_CONTRACT {
+            return Err(ContractError::OwnerContractLimitExceeded);
+        }
+        Ok(())
+    }
+
+    /// Apply a signed delta to the `(owner, target_contract)` alert counter,
+    /// saturating at zero. The entry is removed once it returns to zero (#731).
+    fn adjust_owner_contract_count(env: &Env, owner: &Address, target: &Address, delta: i32) {
+        let key = DataKey::OwnerContractCount(owner.clone(), target.clone());
+        let current: u32 = env.storage().persistent().get(&key).unwrap_or(0);
+        let next = if delta >= 0 {
+            current.saturating_add(delta as u32)
+        } else {
+            current.saturating_sub(delta.unsigned_abs())
+        };
+        if next == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            env.storage().persistent().set(&key, &next);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, DEFAULT_TTL, DEFAULT_TTL);
+        }
     }
 
     /// Read the per-contract live-alert counter, lazily rebuilding it for
@@ -5328,6 +5400,7 @@ impl AlertRegistry {
 
         Self::remove_from_owner_index(env, &config.owner, config_id);
         Self::remove_from_contract_index(env, &config.target_contract, config_id);
+        Self::adjust_owner_contract_count(env, &config.owner, &config.target_contract, -1);
         Self::set_live_alert_count(env, Self::get_live_alert_count(env).saturating_sub(1));
         // A removed alert is no longer active; drop it from the owner's O(1)
         // active counter so `get_active_alert_count` stays exact (#385).
@@ -5394,6 +5467,11 @@ impl AlertRegistry {
         let contract_count_key = DataKey::ContractLiveCount(config.target_contract.clone());
         if storage.has(&contract_count_key) {
             storage.extend_ttl(&contract_count_key, ttl, ttl);
+        }
+        let owner_contract_key =
+            DataKey::OwnerContractCount(config.owner.clone(), config.target_contract.clone());
+        if storage.has(&owner_contract_key) {
+            storage.extend_ttl(&owner_contract_key, ttl, ttl);
         }
         let suspended_key = DataKey::AdminSuspended(config_id);
         if storage.has(&suspended_key) {
