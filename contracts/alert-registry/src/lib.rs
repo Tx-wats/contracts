@@ -3782,6 +3782,40 @@ impl AlertRegistry {
         Ok(())
     }
 
+    /// Build the [`AlertStatus`] snapshot for an alert whose config is already loaded.
+    fn build_alert_status(env: &Env, config_id: u64, config: AlertConfig) -> AlertStatus {
+        let is_suspended = Self::is_alert_suspended(env, config_id);
+        let is_snoozed = Self::is_snoozed(env, config_id);
+        let is_expired = Self::alert_is_expired(env, config_id);
+        let is_currently_active = config.active && !is_suspended && !is_snoozed && !is_expired;
+
+        AlertStatus {
+            config,
+            is_currently_active,
+            is_suspended,
+            suspension_reason: env
+                .storage()
+                .persistent()
+                .get(&DataKey::AdminSuspensionReason(config_id)),
+            snoozed_until_ledger: env
+                .storage()
+                .persistent()
+                .get(&DataKey::SnoozeUntil(config_id)),
+            expires_at_ledger: env
+                .storage()
+                .persistent()
+                .get(&DataKey::AlertExpiry(config_id)),
+            pending_transfer: env
+                .storage()
+                .persistent()
+                .get(&DataKey::PendingTransfer(config_id)),
+            webhook_proposal_ledger: env
+                .storage()
+                .persistent()
+                .get(&DataKey::WebhookProposalLedger(config_id)),
+        }
+    }
+
     /// Returns `true` if `config_id` is currently snoozed (see
     /// [`AlertRegistry::snooze_alert`]).
     #[must_use]
@@ -4180,38 +4214,46 @@ impl AlertRegistry {
             .storage()
             .persistent()
             .get::<DataKey, AlertConfig>(&DataKey::Alert(config_id))
-            .map(|config| {
-                let is_suspended = Self::is_alert_suspended(&env, config_id);
-                let is_snoozed = Self::is_snoozed(&env, config_id);
-                let is_expired = Self::alert_is_expired(&env, config_id);
-                let is_currently_active = config.active && !is_suspended && !is_snoozed && !is_expired;
+            .map(|config| Self::build_alert_status(&env, config_id, config)))
+    }
 
-                AlertStatus {
-                    config,
-                    is_currently_active,
-                    is_suspended,
-                    suspension_reason: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::AdminSuspensionReason(config_id)),
-                    snoozed_until_ledger: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::SnoozeUntil(config_id)),
-                    expires_at_ledger: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::AlertExpiry(config_id)),
-                    pending_transfer: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::PendingTransfer(config_id)),
-                    webhook_proposal_ledger: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::WebhookProposalLedger(config_id)),
-                }
-            }))
+    /// Get a page of [`AlertStatus`] snapshots for alerts owned by `owner`
+    /// (offset + limit), so a dashboard can explain every alert it lists in one
+    /// read instead of calling [`AlertRegistry::get_alert_status`] per alert (#744).
+    ///
+    /// Pages the owner index exactly like [`AlertRegistry::get_alerts_by_owner_paginated`]:
+    /// `limit` is clamped to [`MAX_PAGE_SIZE`], and `offset`/`limit` count index
+    /// slots. Missing alerts are skipped.
+    ///
+    /// If a `WatcherRegistry` is configured, `querier` must be a registered
+    /// watcher or the call returns [`ContractError::NotAWatcher`].
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
+    pub fn get_alert_status_by_owner_paginated(
+        env: Env,
+        querier: Address,
+        owner: Address,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<AlertStatus>, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        let ids = Self::owner_index(&env, &owner);
+        let count = ids.len();
+        let first = offset.min(count);
+        let last = offset.saturating_add(limit.min(MAX_PAGE_SIZE)).min(count);
+        let mut out: Vec<AlertStatus> = vec![&env];
+        for i in first..last {
+            let id = ids.get(i).unwrap();
+            if let Some(config) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, AlertConfig>(&DataKey::Alert(id))
+            {
+                out.push_back(Self::build_alert_status(&env, id, config));
+            }
+        }
+        Ok(out)
     }
 
     /// Get the ledger sequence at which the pending webhook proposal was made.

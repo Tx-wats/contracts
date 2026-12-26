@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — paginated alert status by owner (alert-registry)
+
+- **`get_alert_status_by_owner_paginated`** (#744) returns a page of `AlertStatus`
+  snapshots for one owner's alerts, so dashboards no longer call
+  `get_alert_status` once per alert. It pages the owner index like
+  `get_alerts_by_owner_paginated` and is gated by the watcher registry like the
+  other alert reads.
+
 ### Removed — dead `watcher-gating` Cargo feature (alert-registry)
 
 - `alert-registry`'s `watcher-gating` feature (and the optional `watcher-registry`

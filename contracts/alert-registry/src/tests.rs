@@ -6714,6 +6714,63 @@ fn test_get_alerts_by_owner_paginated() {
     assert_eq!(empty.len(), 0);
 }
 
+// 18b. get_alert_status_by_owner_paginated (#744) — status snapshots for one
+// owner's alerts, paged over the owner index, so dashboards need no per-alert calls.
+#[test]
+fn test_get_alert_status_by_owner_paginated() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let other = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let mut ids = vec![&env];
+    for label in ["A", "B", "C"] {
+        ids.push_back(client.register_alert(
+            &owner,
+            &target,
+            &str(&env, label),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        ));
+    }
+    // Another owner's alert must not leak into this owner's pages.
+    client.register_alert(
+        &other,
+        &target,
+        &str(&env, "Other"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    // id 0 suspended by admin with a reason; id 1 snoozed by its owner.
+    client.deactivate_alert_by_admin(&admin, &ids.get(0).unwrap(), &7u32);
+    let until = env.ledger().sequence() + 100;
+    client.snooze_alert(&owner, &ids.get(1).unwrap(), &until);
+
+    let page1 = client.get_alert_status_by_owner_paginated(&owner, &owner, &0u32, &2u32);
+    assert_eq!(page1.len(), 2);
+    let suspended = page1.get(0).unwrap();
+    assert_eq!(suspended.config.label, str(&env, "A"));
+    assert!(suspended.is_suspended);
+    assert_eq!(suspended.suspension_reason, Some(7u32));
+    assert!(!suspended.is_currently_active);
+    let snoozed = page1.get(1).unwrap();
+    assert_eq!(snoozed.config.label, str(&env, "B"));
+    assert_eq!(snoozed.snoozed_until_ledger, Some(until));
+    assert!(!snoozed.is_currently_active);
+
+    let page2 = client.get_alert_status_by_owner_paginated(&owner, &owner, &2u32, &2u32);
+    assert_eq!(page2.len(), 1);
+    let live = page2.get(0).unwrap();
+    assert_eq!(live.config.label, str(&env, "C"));
+    assert!(live.is_currently_active);
+    assert!(!live.is_suspended);
+
+    // Offset beyond the owner's index returns an empty page.
+    let empty = client.get_alert_status_by_owner_paginated(&owner, &owner, &10u32, &2u32);
+    assert_eq!(empty.len(), 0);
+}
+
 // 18c. get_alerts_by_owner_for_contract (#399) — intersection of the owner
 // and contract indexes, paginated over the owner index.
 #[test]
