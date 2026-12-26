@@ -2998,6 +2998,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::AlertNotFound`] if `config_id` does not identify an existing alert.
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the current owner.
     /// Returns [`ContractError::InvalidTransferRecipient`] if `new_owner` already owns the alert.
+    /// Returns [`ContractError::AlertSuspended`] if an admin has suspended the alert.
     /// Returns [`ContractError::Paused`] while the contract is paused.
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("xfer_prop"))` with data
@@ -3018,6 +3019,13 @@ impl AlertRegistry {
         Self::assert_owner(&config, &caller)?;
         if new_owner == config.owner {
             return Err(ContractError::InvalidTransferRecipient);
+        }
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::AdminSuspended(config_id))
+        {
+            return Err(ContractError::AlertSuspended);
         }
 
         // Keep the alert (and its indexes) alive for at least the whole transfer
@@ -3075,6 +3083,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::NoPendingTransfer`] if no transfer is pending.
     /// Returns [`ContractError::Unauthorized`] if `new_owner` is not the named recipient.
     /// Returns [`ContractError::TransferExpired`] if the transfer is past its expiry ledger.
+    /// Returns [`ContractError::AlertSuspended`] if an admin has suspended the alert.
     /// Returns [`ContractError::OwnerAlertLimitExceeded`] if `new_owner` is already at the
     /// per-owner alert limit.
     /// Returns [`ContractError::Paused`] while the contract is paused.
@@ -3106,6 +3115,15 @@ impl AlertRegistry {
         }
         if env.ledger().sequence() > pending.expires_at_ledger {
             return Err(ContractError::TransferExpired);
+        }
+        // An admin may suspend the alert after the proposal was made; a
+        // suspension follows the alert, so the recipient must not take it.
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::AdminSuspended(config_id))
+        {
+            return Err(ContractError::AlertSuspended);
         }
         // Receiving an alert counts against the recipient's quota exactly like
         // registering one; otherwise colluding accounts could pile any number

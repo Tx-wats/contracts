@@ -864,6 +864,42 @@ fn test_regression_alert_transfer_rejects_self_and_paused() {
     );
 }
 
+/// An admin-suspended alert cannot be proposed for transfer, and a suspension
+/// applied after a proposal blocks its acceptance, so the suspension never
+/// follows the alert to a new owner.
+#[test]
+fn test_alert_transfer_rejects_admin_suspended_alert() {
+    let (env, client, owner, _target, id) = transfer_fixture();
+    let admin = client.get_admin();
+    let recipient = Address::generate(&env);
+
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
+    assert_eq!(
+        client
+            .try_propose_alert_transfer(&owner, &id, &recipient)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::AlertSuspended
+    );
+    assert!(client.get_pending_alert_transfer(&id).is_none());
+
+    client.unlock_alert_by_admin(&admin, &id);
+    client.propose_alert_transfer(&owner, &id, &recipient);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
+    assert_eq!(
+        client
+            .try_accept_alert_transfer(&recipient, &id)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::AlertSuspended
+    );
+    assert_eq!(client.get_alert_owner(&owner, &id).unwrap(), Some(owner.clone()));
+
+    client.unlock_alert_by_admin(&admin, &id);
+    client.accept_alert_transfer(&recipient, &id);
+    assert_eq!(client.get_alert_owner(&recipient, &id).unwrap(), Some(recipient));
+}
+
 /// Advance the ledger to one ledger short of `DEFAULT_TTL`, i.e. the last
 /// ledger at which an entry written or extended `DEFAULT_TTL` ago is still live.
 fn advance_almost_default_ttl(env: &Env) {
