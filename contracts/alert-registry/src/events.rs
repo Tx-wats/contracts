@@ -282,6 +282,16 @@ pub struct AlertTransferCancel {
     pub caller: Address,
 }
 
+/// A pending transfer was dropped without being accepted or rejected: either
+/// overwritten by a new proposal or cleared by a retarget. Carries the
+/// recipient that lost the offer so they are not left with no signal.
+#[contractevent(topics = ["alert", "xfer_drop"], data_format = "vec")]
+pub struct AlertTransferDrop {
+    pub config_id: u64,
+    pub caller: Address,
+    pub previous_new_owner: Address,
+}
+
 #[contractevent(topics = ["alert", "rm_all"], data_format = "vec")]
 pub struct AlertRemoveAll {
     pub caller: Address,

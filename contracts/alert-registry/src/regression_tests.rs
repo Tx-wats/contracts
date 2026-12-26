@@ -779,6 +779,67 @@ fn test_regression_pending_transfer_cleared_on_remove_and_retarget() {
     );
 }
 
+/// Collects `(config_id, caller, previous_new_owner)` from every `alert.xfer_drop`
+/// event emitted so far.
+fn xfer_drop_events(env: &Env) -> soroban_sdk::Vec<(u64, Address, Address)> {
+    let mut out = vec![env];
+    for (_, topics, data) in env.events().all().iter() {
+        if topics.len() == 2
+            && Symbol::from_val(env, &topics.get(0).unwrap()) == symbol_short!("alert")
+            && Symbol::from_val(env, &topics.get(1).unwrap()) == symbol_short!("xfer_drop")
+        {
+            out.push_back(FromVal::from_val(env, &data));
+        }
+    }
+    out
+}
+
+/// Re-proposing a transfer overwrites the previous recipient silently in
+/// storage; the replaced recipient must get an `xfer_drop` event naming them.
+#[test]
+fn test_regression_reproposing_transfer_emits_drop_for_previous_recipient() {
+    let (env, client, owner, _target, id) = transfer_fixture();
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+
+    client.propose_alert_transfer(&owner, &id, &first);
+    assert!(
+        xfer_drop_events(&env).is_empty(),
+        "the first proposal replaces nothing and must not emit xfer_drop"
+    );
+
+    client.propose_alert_transfer(&owner, &id, &second);
+    assert_eq!(
+        xfer_drop_events(&env),
+        vec![&env, (id, owner.clone(), first.clone())],
+        "re-proposing must emit xfer_drop carrying the replaced recipient"
+    );
+    assert_eq!(client.get_pending_alert_transfer(&id).unwrap().new_owner, second);
+}
+
+/// Retargeting drops a pending transfer; the recipient must get an `xfer_drop`
+/// event naming them, and none is emitted when nothing was pending.
+#[test]
+fn test_regression_retarget_emits_drop_for_pending_recipient() {
+    let (env, client, owner, _target, id) = transfer_fixture();
+
+    client.update_target_contract(&owner, &id, &Address::generate(&env));
+    assert!(
+        xfer_drop_events(&env).is_empty(),
+        "retargeting with no pending transfer must not emit xfer_drop"
+    );
+
+    let recipient = Address::generate(&env);
+    client.propose_alert_transfer(&owner, &id, &recipient);
+    client.update_target_contract(&owner, &id, &Address::generate(&env));
+    assert_eq!(
+        xfer_drop_events(&env),
+        vec![&env, (id, owner.clone(), recipient.clone())],
+        "retargeting must emit xfer_drop carrying the dropped recipient"
+    );
+    assert!(client.get_pending_alert_transfer(&id).is_none());
+}
+
 #[test]
 fn test_regression_alert_transfer_rejects_self_and_paused() {
     let (env, client, owner, _target, id) = transfer_fixture();
@@ -801,6 +862,42 @@ fn test_regression_alert_transfer_rejects_self_and_paused() {
             .unwrap(),
         ContractError::Paused
     );
+}
+
+/// An admin-suspended alert cannot be proposed for transfer, and a suspension
+/// applied after a proposal blocks its acceptance, so the suspension never
+/// follows the alert to a new owner.
+#[test]
+fn test_alert_transfer_rejects_admin_suspended_alert() {
+    let (env, client, owner, _target, id) = transfer_fixture();
+    let admin = client.get_admin();
+    let recipient = Address::generate(&env);
+
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
+    assert_eq!(
+        client
+            .try_propose_alert_transfer(&owner, &id, &recipient)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::AlertSuspended
+    );
+    assert!(client.get_pending_alert_transfer(&id).is_none());
+
+    client.unlock_alert_by_admin(&admin, &id);
+    client.propose_alert_transfer(&owner, &id, &recipient);
+    client.deactivate_alert_by_admin(&admin, &id, &1u32);
+    assert_eq!(
+        client
+            .try_accept_alert_transfer(&recipient, &id)
+            .unwrap_err()
+            .unwrap(),
+        ContractError::AlertSuspended
+    );
+    assert_eq!(client.get_alert_owner(&owner, &id).unwrap(), Some(owner.clone()));
+
+    client.unlock_alert_by_admin(&admin, &id);
+    client.accept_alert_transfer(&recipient, &id);
+    assert_eq!(client.get_alert_owner(&recipient, &id).unwrap(), Some(recipient));
 }
 
 /// Advance the ledger to one ledger short of `DEFAULT_TTL`, i.e. the last
@@ -1905,6 +2002,43 @@ fn test_regression_alert_outlives_open_transfer_window() {
     assert_eq!(client.get_alert(&new_owner, &id).unwrap().owner, new_owner);
 }
 
+/// Regression test for #719: `bump_alert` renews the pending transfer too, but
+/// never past the proposal's own `expires_at_ledger`.
+#[test]
+fn test_regression_bump_alert_caps_pending_transfer_ttl_at_expiry() {
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let (env, client) = setup();
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let id = register(&env, &client, &owner, "A");
+    client.propose_alert_transfer(&owner, &id, &new_owner);
+    let expires_at_ledger = client
+        .get_pending_alert_transfer(&id)
+        .unwrap()
+        .expires_at_ledger;
+    let pending_ttl = || {
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&crate::DataKey::PendingTransfer(id))
+        })
+    };
+
+    // Day 6: 17,280 ledgers of the window remain. A bump asking for MAX_TTL
+    // must not extend the proposal past its expiry.
+    env.ledger().with_mut(|li| li.sequence_number += 6 * 17_280);
+    let remaining = expires_at_ledger - env.ledger().sequence();
+    client.bump_alert(&id, &crate::MAX_TTL);
+    assert_eq!(pending_ttl(), remaining);
+
+    // The proposal is still acceptable on its last ledger.
+    env.ledger()
+        .with_mut(|li| li.sequence_number = expires_at_ledger);
+    client.accept_alert_transfer(&new_owner, &id);
+    assert_eq!(client.get_alert(&new_owner, &id).unwrap().owner, new_owner);
+}
+
 /// Regression test for #372: owners can renew for a chosen TTL up to MAX_TTL.
 #[test]
 fn test_regression_renew_alert_ttl_for_extends_to_requested_ttl() {
@@ -2667,4 +2801,77 @@ fn test_regression_accept_alert_transfer_clears_pending_webhook() {
     let (_, _, _, _, _, _, _, cleared_again): (u32, u64, Address, Address, u32, bool, bool, bool) =
         FromVal::from_val(&env, &data);
     assert!(!cleared_again);
+}
+
+/// Regression test for #716: accepting an alert transfer keeps the previous
+/// owner's live webhook, so the alert must be deactivated. The recipient can
+/// only reactivate it after setting their own webhook, and the owner-level
+/// active counts must follow the deactivation.
+#[test]
+fn test_regression_accept_alert_transfer_deactivates_alert() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let orig_hash = hash64c(&env, 'a');
+    let own_hash = hash64c(&env, 'b');
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Deactivate On Transfer"),
+        &orig_hash,
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert_eq!(client.get_active_alert_count(&owner), 1);
+
+    client.propose_alert_transfer(&owner, &id, &new_owner);
+    client.accept_alert_transfer(&new_owner, &id);
+
+    // Deactivated, with the previous owner's endpoint still in place.
+    let cfg = client.get_alert(&new_owner, &id).unwrap();
+    assert!(!cfg.active);
+    assert_eq!(cfg.webhook_hash, orig_hash);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+    assert_eq!(client.get_active_alert_count(&new_owner), 0);
+
+    // The recipient replaces the inherited endpoint before reactivating.
+    client.propose_webhook(&new_owner, &id, &own_hash);
+    client.confirm_webhook(&new_owner, &id, &own_hash);
+    assert_eq!(
+        client.get_alert(&new_owner, &id).unwrap().webhook_hash,
+        own_hash
+    );
+
+    client.set_alert_active(&new_owner, &id, &true);
+    assert!(client.get_alert(&new_owner, &id).unwrap().active);
+    assert_eq!(client.get_active_alert_count(&new_owner), 1);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+}
+
+/// Regression test for #716: an alert that was already inactive when it was
+/// transferred stays inactive, and the owner counts do not change.
+#[test]
+fn test_regression_accept_alert_transfer_keeps_inactive_alert_inactive() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Already Paused"),
+        &hash64c(&env, 'a'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    client.set_alert_active(&owner, &id, &false);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+
+    client.propose_alert_transfer(&owner, &id, &new_owner);
+    client.accept_alert_transfer(&new_owner, &id);
+
+    assert!(!client.get_alert(&new_owner, &id).unwrap().active);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+    assert_eq!(client.get_active_alert_count(&new_owner), 0);
 }

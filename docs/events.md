@@ -388,6 +388,24 @@ Emitted when the owner cancels a pending transfer. Ownership is unchanged.
 
 ---
 
+### `alert.xfer_drop`
+
+Emitted when a pending transfer is dropped without being accepted or rejected, so the
+recipient who lost the offer gets a signal. Two paths emit it: `propose_alert_transfer`
+replacing an earlier pending proposal (emitted before `alert.xfer_prop`), and
+`update_target_contract` clearing a pending proposal (emitted before `alert.retarget`).
+No event is emitted when there was no pending transfer. Ownership is unchanged.
+
+| Field | Value |
+|---|---|
+| Topic 0 | `Symbol("alert")` |
+| Topic 1 | `Symbol("xfer_drop")` |
+| Data | `(id: u64, caller: Address, previous_new_owner: Address)` |
+
+**Status:** ✅ implemented (`propose_alert_transfer`, `update_target_contract`)
+
+---
+
 ### `alert.bulk_off`
 
 Emitted once per call to `deactivate_all_alerts` when at least one of the

@@ -2986,7 +2986,8 @@ impl AlertRegistry {
     /// [`AlertRegistry::accept_alert_transfer`], so nobody can be made the owner
     /// of alerts they did not agree to take (which would otherwise fill their
     /// per-owner quota and pollute their alert list). Proposing again replaces
-    /// any earlier pending transfer. The proposal expires after
+    /// any earlier pending transfer, and the replaced recipient is notified via
+    /// an `xfer_drop` event. The proposal expires after
     /// [`ALERT_TRANSFER_EXPIRY_LEDGERS`] ledgers, and the alert's own entries are
     /// extended to at least that long so the alert cannot expire mid-transfer.
     ///
@@ -2997,10 +2998,14 @@ impl AlertRegistry {
     /// Returns [`ContractError::AlertNotFound`] if `config_id` does not identify an existing alert.
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the current owner.
     /// Returns [`ContractError::InvalidTransferRecipient`] if `new_owner` already owns the alert.
+    /// Returns [`ContractError::AlertSuspended`] if an admin has suspended the alert.
     /// Returns [`ContractError::Paused`] while the contract is paused.
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("xfer_prop"))` with data
     /// `(id: u64, owner: Address, new_owner: Address, expires_at_ledger: u32)`.
+    /// If it replaces a pending transfer, first emits
+    /// `(Symbol("alert"), Symbol("xfer_drop"))` with data
+    /// `(id: u64, owner: Address, previous_new_owner: Address)`.
     pub fn propose_alert_transfer(
         env: Env,
         caller: Address,
@@ -3015,6 +3020,13 @@ impl AlertRegistry {
         if new_owner == config.owner {
             return Err(ContractError::InvalidTransferRecipient);
         }
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::AdminSuspended(config_id))
+        {
+            return Err(ContractError::AlertSuspended);
+        }
 
         // Keep the alert (and its indexes) alive for at least the whole transfer
         // window; otherwise the record can expire first and the recipient's
@@ -3026,6 +3038,7 @@ impl AlertRegistry {
             .sequence()
             .saturating_add(ALERT_TRANSFER_EXPIRY_LEDGERS);
         let key = DataKey::PendingTransfer(config_id);
+        let superseded = Self::pending_transfer(&env, config_id).ok();
         env.storage().persistent().set(
             &key,
             &PendingAlertTransfer {
@@ -3039,6 +3052,14 @@ impl AlertRegistry {
             ALERT_TRANSFER_EXPIRY_LEDGERS,
         );
 
+        if let Some(previous) = superseded {
+            events::AlertTransferDrop {
+                config_id,
+                caller: caller.clone(),
+                previous_new_owner: previous.new_owner,
+            }
+            .publish(&env);
+        }
         events::AlertTransferPropose {
             config_id,
             caller,
@@ -3062,6 +3083,7 @@ impl AlertRegistry {
     /// Returns [`ContractError::NoPendingTransfer`] if no transfer is pending.
     /// Returns [`ContractError::Unauthorized`] if `new_owner` is not the named recipient.
     /// Returns [`ContractError::TransferExpired`] if the transfer is past its expiry ledger.
+    /// Returns [`ContractError::AlertSuspended`] if an admin has suspended the alert.
     /// Returns [`ContractError::OwnerAlertLimitExceeded`] if `new_owner` is already at the
     /// per-owner alert limit.
     /// Returns [`ContractError::Paused`] while the contract is paused.
@@ -3072,6 +3094,13 @@ impl AlertRegistry {
     /// hash and proposal ledger dropped) as part of accepting the transfer,
     /// so the recipient starts from the same defaults a freshly registered
     /// alert would have.
+    ///
+    /// The live `webhook_hash` is kept, but it still points at the previous
+    /// owner's endpoint, so an accepted alert is deactivated (#716). Nothing
+    /// is delivered to that endpoint until the recipient calls
+    /// [`AlertRegistry::propose_webhook`] and [`AlertRegistry::confirm_webhook`]
+    /// with their own endpoint and then [`AlertRegistry::set_alert_active`]
+    /// with `true`. An alert that was already inactive stays inactive.
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("transfer"))` with data
@@ -3094,6 +3123,15 @@ impl AlertRegistry {
         if env.ledger().sequence() > pending.expires_at_ledger {
             return Err(ContractError::TransferExpired);
         }
+        // An admin may suspend the alert after the proposal was made; a
+        // suspension follows the alert, so the recipient must not take it.
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::AdminSuspended(config_id))
+        {
+            return Err(ContractError::AlertSuspended);
+        }
         // Receiving an alert counts against the recipient's quota exactly like
         // registering one; otherwise colluding accounts could pile any number
         // of alerts onto one owner (#200).
@@ -3108,11 +3146,14 @@ impl AlertRegistry {
         Self::clear_pending_transfer(&env, config_id);
         Self::remove_from_owner_index(&env, &old_owner, config_id);
         Self::push_owner_index(&env, &new_owner, config_id)?;
-        // Migrate the active counter with the alert so both owners' O(1)
-        // `get_active_alert_count` stay correct (#385).
+        // The live webhook is the previous owner's endpoint. Deactivate the
+        // alert so nothing is delivered there until the recipient sets a
+        // webhook of their own and reactivates it (#716). The recipient
+        // receives it inactive, so only the old owner's active count moves
+        // (#385).
         if config.active {
+            config.active = false;
             Self::adjust_owner_active_count(&env, &old_owner, -1);
-            Self::adjust_owner_active_count(&env, &new_owner, 1);
         }
         // Drop any staged webhook rotation from the previous owner so the
         // recipient cannot confirm an endpoint they never proposed (#715).
@@ -4384,7 +4425,9 @@ impl AlertRegistry {
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("retarget"))` with data
-    /// `(id: u64, old_target: Address, new_target: Address)`.
+    /// `(id: u64, old_target: Address, new_target: Address)`. If a transfer
+    /// was pending, it is dropped first and `(Symbol("alert"), Symbol("xfer_drop"))`
+    /// is emitted with data `(id: u64, owner: Address, previous_new_owner: Address)`.
     pub fn update_target_contract(
         env: Env,
         caller: Address,
@@ -4423,7 +4466,15 @@ impl AlertRegistry {
         Self::persist_alert(&env, config_id, &config);
         // A recipient agreed to take the alert as it was; a different target
         // is a different alert, so any pending transfer must be re-proposed.
-        Self::clear_pending_transfer(&env, config_id);
+        if let Ok(dropped) = Self::pending_transfer(&env, config_id) {
+            Self::clear_pending_transfer(&env, config_id);
+            events::AlertTransferDrop {
+                config_id,
+                caller,
+                previous_new_owner: dropped.new_owner,
+            }
+            .publish(&env);
+        }
 
         events::AlertRetarget {
             config_id,
@@ -5363,8 +5414,9 @@ impl AlertRegistry {
     /// Extend the TTL of an alert and of every entry it depends on to `ttl`
     /// ledgers: [`DataKey::Alert`], [`DataKey::AlertActive`], the owner's
     /// [`DataKey::OwnerIndex`] and [`DataKey::OwnerLiveCount`], the
-    /// target's [`DataKey::ContractIndex`], side keys when present, and each
-    /// related [`DataKey::TagIndex`] entry.
+    /// target's [`DataKey::ContractIndex`], side keys when present, a pending
+    /// [`DataKey::PendingTransfer`] capped at its own expiry, and each related
+    /// [`DataKey::TagIndex`] entry.
     ///
     /// The owner counter is only extended when present: it may still sit
     /// under its pre-rename key (migrated lazily by `owner_live_count`) or
@@ -5413,6 +5465,18 @@ impl AlertRegistry {
         ] {
             if storage.has(&side_key) {
                 storage.extend_ttl(&side_key, ttl, ttl);
+            }
+        }
+        // A staged transfer must not outlive its own expiry, so cap its TTL at
+        // the ledgers remaining until `expires_at_ledger`.
+        let pending_key = DataKey::PendingTransfer(config_id);
+        if let Some(pending) = storage.get::<_, PendingAlertTransfer>(&pending_key) {
+            let remaining = pending
+                .expires_at_ledger
+                .saturating_sub(env.ledger().sequence());
+            let capped = ttl.min(remaining);
+            if capped > 0 {
+                storage.extend_ttl(&pending_key, capped, capped);
             }
         }
         // Keep each related TagIndex alive alongside AlertTags so tag search
