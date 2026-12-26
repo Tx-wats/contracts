@@ -3571,12 +3571,24 @@ impl AlertRegistry {
     ///
     /// Returns an empty vec if no tags were ever set, or if `config_id` does
     /// not identify an existing alert.
-    #[must_use]
-    pub fn get_alert_tags(env: Env, config_id: u64) -> Vec<String> {
-        env.storage()
+    ///
+    /// If a `WatcherRegistry` is configured, `querier` must be a registered
+    /// watcher or the call returns [`ContractError::NotAWatcher`].
+    ///
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
+    pub fn get_alert_tags(
+        env: Env,
+        querier: Address,
+        config_id: u64,
+    ) -> Result<Vec<String>, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        Ok(env
+            .storage()
             .persistent()
             .get(&DataKey::AlertTags(config_id))
-            .unwrap_or_else(|| vec![&env])
+            .unwrap_or_else(|| vec![&env]))
     }
 
     /// Retrieve the IDs of every alert owned by `owner` that is tagged with
@@ -3596,15 +3608,27 @@ impl AlertRegistry {
     /// owner re-applies their tags with `set_alert_tags`, which writes the
     /// owner-scoped index. The orphaned global entries expire by TTL.
     ///
+    /// If a `WatcherRegistry` is configured, `querier` must be a registered
+    /// watcher or the call returns [`ContractError::NotAWatcher`].
+    ///
     /// **Deprecated since 0.2.0, removal in 0.4.0:** this returns the whole tag
     /// index in one value. Prefer [`AlertRegistry::get_alert_ids_by_tag_paginated`] (#730).
+    ///
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
     #[deprecated(
         since = "0.2.0",
         note = "unbounded read; prefer get_alert_ids_by_tag_paginated (removed in 0.4.0)"
     )]
-    #[must_use]
-    pub fn get_alert_ids_by_tag(env: Env, owner: Address, tag: String) -> Vec<u64> {
-        Self::tag_index(&env, &owner, &tag)
+    pub fn get_alert_ids_by_tag(
+        env: Env,
+        querier: Address,
+        owner: Address,
+        tag: String,
+    ) -> Result<Vec<u64>, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        Ok(Self::tag_index(&env, &owner, &tag))
     }
 
     /// Activate or deactivate every alert owned by `caller` that carries `tag`,
@@ -3709,14 +3733,22 @@ impl AlertRegistry {
     /// `limit` is clamped to [`MAX_PAGE_SIZE`]. Advance `offset` by `limit`
     /// until the returned vec is shorter than `limit`. An `offset` at or past
     /// the end of the index returns an empty vec.
-    #[must_use]
+    ///
+    /// If a `WatcherRegistry` is configured, `querier` must be a registered
+    /// watcher or the call returns [`ContractError::NotAWatcher`].
+    ///
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
     pub fn get_alert_ids_by_tag_paginated(
         env: Env,
+        querier: Address,
         owner: Address,
         tag: String,
         offset: u32,
         limit: u32,
-    ) -> Vec<u64> {
+    ) -> Result<Vec<u64>, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
         let ids = Self::tag_index(&env, &owner, &tag);
         let mut out: Vec<u64> = vec![&env];
         let count = ids.len();
@@ -3725,7 +3757,7 @@ impl AlertRegistry {
         for i in first..last {
             out.push_back(ids.get(i).unwrap());
         }
-        out
+        Ok(out)
     }
 
     /// Return the rule descriptors recognized by [`AlertRegistry::validate_rule`]
@@ -6918,6 +6950,51 @@ mod tests_legacy {
         assert_eq!(
             alert_client
                 .try_get_alerts_for_contract(&stranger, &target)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::NotAWatcher
+        );
+    }
+
+    // 13b. Watcher registry configured — tag reads reject non-watchers
+    #[test]
+    #[allow(deprecated)]
+    fn test_watcher_registry_tag_reads_reject_non_watcher() {
+        let (env, admin, alert_client, watcher_client) = setup_with_watcher_registry();
+
+        let stranger = Address::generate(&env);
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+        let tag = str(&env, "prod");
+
+        alert_client.set_watcher_registry(&admin, &watcher_client.address);
+
+        let id = alert_client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+        alert_client.set_alert_tags(&owner, &id, &vec![&env, tag.clone()]);
+
+        assert_eq!(
+            alert_client
+                .try_get_alert_tags(&stranger, &id)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::NotAWatcher
+        );
+        assert_eq!(
+            alert_client
+                .try_get_alert_ids_by_tag(&stranger, &owner, &tag)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::NotAWatcher
+        );
+        assert_eq!(
+            alert_client
+                .try_get_alert_ids_by_tag_paginated(&stranger, &owner, &tag, &0, &10)
                 .unwrap_err()
                 .unwrap(),
             ContractError::NotAWatcher
