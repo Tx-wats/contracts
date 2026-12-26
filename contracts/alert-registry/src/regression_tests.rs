@@ -2802,3 +2802,76 @@ fn test_regression_accept_alert_transfer_clears_pending_webhook() {
         FromVal::from_val(&env, &data);
     assert!(!cleared_again);
 }
+
+/// Regression test for #716: accepting an alert transfer keeps the previous
+/// owner's live webhook, so the alert must be deactivated. The recipient can
+/// only reactivate it after setting their own webhook, and the owner-level
+/// active counts must follow the deactivation.
+#[test]
+fn test_regression_accept_alert_transfer_deactivates_alert() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let orig_hash = hash64c(&env, 'a');
+    let own_hash = hash64c(&env, 'b');
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Deactivate On Transfer"),
+        &orig_hash,
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    assert_eq!(client.get_active_alert_count(&owner), 1);
+
+    client.propose_alert_transfer(&owner, &id, &new_owner);
+    client.accept_alert_transfer(&new_owner, &id);
+
+    // Deactivated, with the previous owner's endpoint still in place.
+    let cfg = client.get_alert(&new_owner, &id).unwrap();
+    assert!(!cfg.active);
+    assert_eq!(cfg.webhook_hash, orig_hash);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+    assert_eq!(client.get_active_alert_count(&new_owner), 0);
+
+    // The recipient replaces the inherited endpoint before reactivating.
+    client.propose_webhook(&new_owner, &id, &own_hash);
+    client.confirm_webhook(&new_owner, &id, &own_hash);
+    assert_eq!(
+        client.get_alert(&new_owner, &id).unwrap().webhook_hash,
+        own_hash
+    );
+
+    client.set_alert_active(&new_owner, &id, &true);
+    assert!(client.get_alert(&new_owner, &id).unwrap().active);
+    assert_eq!(client.get_active_alert_count(&new_owner), 1);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+}
+
+/// Regression test for #716: an alert that was already inactive when it was
+/// transferred stays inactive, and the owner counts do not change.
+#[test]
+fn test_regression_accept_alert_transfer_keeps_inactive_alert_inactive() {
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Already Paused"),
+        &hash64c(&env, 'a'),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+    client.set_alert_active(&owner, &id, &false);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+
+    client.propose_alert_transfer(&owner, &id, &new_owner);
+    client.accept_alert_transfer(&new_owner, &id);
+
+    assert!(!client.get_alert(&new_owner, &id).unwrap().active);
+    assert_eq!(client.get_active_alert_count(&owner), 0);
+    assert_eq!(client.get_active_alert_count(&new_owner), 0);
+}

@@ -3095,6 +3095,13 @@ impl AlertRegistry {
     /// so the recipient starts from the same defaults a freshly registered
     /// alert would have.
     ///
+    /// The live `webhook_hash` is kept, but it still points at the previous
+    /// owner's endpoint, so an accepted alert is deactivated (#716). Nothing
+    /// is delivered to that endpoint until the recipient calls
+    /// [`AlertRegistry::propose_webhook`] and [`AlertRegistry::confirm_webhook`]
+    /// with their own endpoint and then [`AlertRegistry::set_alert_active`]
+    /// with `true`. An alert that was already inactive stays inactive.
+    ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("transfer"))` with data
     /// `(version: u32, id: u64, old_owner: Address, new_owner: Address,
@@ -3139,11 +3146,14 @@ impl AlertRegistry {
         Self::clear_pending_transfer(&env, config_id);
         Self::remove_from_owner_index(&env, &old_owner, config_id);
         Self::push_owner_index(&env, &new_owner, config_id)?;
-        // Migrate the active counter with the alert so both owners' O(1)
-        // `get_active_alert_count` stay correct (#385).
+        // The live webhook is the previous owner's endpoint. Deactivate the
+        // alert so nothing is delivered there until the recipient sets a
+        // webhook of their own and reactivates it (#716). The recipient
+        // receives it inactive, so only the old owner's active count moves
+        // (#385).
         if config.active {
+            config.active = false;
             Self::adjust_owner_active_count(&env, &old_owner, -1);
-            Self::adjust_owner_active_count(&env, &new_owner, 1);
         }
         // Drop any staged webhook rotation from the previous owner so the
         // recipient cannot confirm an endpoint they never proposed (#715).
