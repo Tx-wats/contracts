@@ -47,15 +47,26 @@ Emitted when a new alert is successfully registered.
 |---|---|
 | Topic 0 | `Symbol("alert")` |
 | Topic 1 | `Symbol("register")` |
-| Data (v1) | `(version: u32, id: u64, owner: Address, target_contract: Address)` |
-| Data (v2) | `(version: u32, id: u64, owner: Address, target_contract: Address, label: String, webhook_hash: BytesN<32>, rules: Vec<String>)` |
+| Data (ungated, `version` `4`) | `(version: u32, id: u64, owner: Address, target_contract: Address, label: String, webhook_hash: BytesN<32>, rules: Vec<String>)` — 7 fields |
+| Data (gated, `version` `3`) | `(version: u32, id: u64)` — 2 fields |
 
-`version` is `2` (`EVENT_SCHEMA_VERSION`) for every alert registered by the
-current contract code. v2 adds `label`, `webhook_hash` and `rules` (#402) so
-an indexer can populate its view of a newly-registered alert from this event
-alone, instead of making a follow-up `get_alert` simulation that also fails
-in gated mode unless the indexer is itself a registered watcher. There is no
-v0 — this event has carried the version marker since it was introduced.
+The leading `version` tells the two shapes apart:
+
+- **Ungated** deployments (no `WatcherRegistry` configured) emit
+  `version` `4` (`EVENT_SCHEMA_VERSION`) with the full 7-field payload. The
+  `label`, `webhook_hash` and `rules` fields (#402) let an indexer populate its
+  view of a newly-registered alert from this event alone, instead of making a
+  follow-up `get_alert` simulation that also fails in gated mode unless the
+  indexer is itself a registered watcher. `version` `4` was introduced in #745.
+- **Gated** deployments (a `WatcherRegistry` is configured) emit
+  `version` `3` (`EVENT_SCHEMA_VERSION_REDACTED`) with only the 2-field
+  payload, so the event does not leak the config watcher-gating protects
+  (#585).
+
+`version` `3` is also the value used by other versioned events for their own
+shapes; it is only meaningful together with the event topics. Dispatch on
+`(topic, version)` for this event. There is no v0 or v1 — this event has
+carried the version marker since it was introduced.
 
 **Status:** ✅ implemented (`register_alert`)
 

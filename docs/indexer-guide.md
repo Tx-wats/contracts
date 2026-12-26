@@ -275,8 +275,10 @@ writing. Check them against your target build before you rely on them.
    indexer that needs to delete by ID cannot do so from that call alone. Confirm
    the shape of the build you target before writing purge logic.
 2. **Event schema version.** `events.md` says `alert.register` is version `2`.
-   The source sets `EVENT_SCHEMA_VERSION = 3`, and both the full and redacted
-   payloads use `3`. The `admin.*` entries in `events.md` also describe version
+   The source sets `EVENT_SCHEMA_VERSION = 4` for the full (ungated) payload
+   and `EVENT_SCHEMA_VERSION_REDACTED = 3` for the 2-field gated payload. The
+   two versions are distinct, so dispatch on the leading `version` as well as
+   the field count. The `admin.*` entries in `events.md` also describe version
    `2`. Dispatch on what the deployed contract emits.
 3. **Tombstone TTL.** `storage.md` and `ttl.md` say tombstones are written with
    `TOMBSTONE_TTL`. One line in `ttl.md` (the `remove_alert` row of the write
