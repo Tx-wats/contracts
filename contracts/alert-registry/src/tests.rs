@@ -7535,7 +7535,7 @@ fn test_guardian_pause_emits_event() {
         .expect("admin.pause event must be emitted");
 
     let (_, _, data) = pause_event;
-    let emitted_caller: Address = soroban_sdk::FromVal::from_val(&env, &data);
+    let (emitted_caller,): (Address,) = soroban_sdk::FromVal::from_val(&env, &data);
     assert_eq!(
         emitted_caller, guardian,
         "pause event data must be the guardian address, not the admin address"

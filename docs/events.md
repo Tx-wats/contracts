@@ -684,11 +684,12 @@ Mutating calls are rejected until `admin.unpause` is emitted.
 |---|---|
 | Topic 0 | `Symbol("admin")` |
 | Topic 1 | `Symbol("pause")` |
-| Data | `(admin: Address,)` |
+| Data | `(caller: Address,)` |
 
-> The `admin` field carries the caller, which may be either the admin or the
-> guardian (see [`admin.guardian`](#adminguardian)). Only the admin can
-> `unpause`.
+> The `caller` field carries the address that paused the registry, which may be
+> either the admin or the guardian (see [`admin.guardian`](#adminguardian)).
+> Only the admin can `unpause`. The payload is a one-element tuple, the same
+> shape as WatcherRegistry's `admin.pause`.
 
 **Status:** ✅ implemented (`pause`)
 

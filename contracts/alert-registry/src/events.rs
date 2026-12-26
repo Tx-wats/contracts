@@ -52,8 +52,8 @@ pub struct AdminUpgrade {
     pub new_wasm_hash: BytesN<32>,
 }
 
-/// Payload is the bare caller address (not a tuple).
-#[contractevent(topics = ["admin", "pause"], data_format = "single-value")]
+/// One-element tuple payload `(caller,)`, matching WatcherRegistry's `admin.pause`.
+#[contractevent(topics = ["admin", "pause"], data_format = "vec")]
 pub struct AdminPause {
     pub caller: Address,
 }
@@ -64,9 +64,9 @@ pub struct AdminUnpause {
     pub admin: Address,
 }
 
-/// Bare-address payload variant of `admin.unpause`, emitted when the
+/// Tuple payload `(admin,)` variant of `admin.unpause`, emitted when the
 /// paused flag actually flips.
-#[contractevent(topics = ["admin", "unpause"], data_format = "single-value")]
+#[contractevent(topics = ["admin", "unpause"], data_format = "vec")]
 pub struct AdminUnpaused {
     pub admin: Address,
 }

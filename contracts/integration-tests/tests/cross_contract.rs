@@ -888,3 +888,75 @@ fn test_guardian_pause_gated_reads_still_work() {
     fixture.alert_client.unpause(&fixture.admin);
     assert!(!fixture.alert_client.is_paused());
 }
+
+// ── Pause event payload shape ────────────────────────────────────────────────
+
+/// Asserts that the most recent `("admin", action)` event emitted by `contract`
+/// carries a one-element tuple payload `(address,)` equal to `expected`.
+fn assert_admin_event_is_singleton_tuple(
+    env: &soroban_sdk::Env,
+    contract: &Address,
+    action: Symbol,
+    expected: &Address,
+) {
+    use soroban_sdk::{symbol_short, testutils::Events as _, Val, Vec};
+
+    let events = env.events().all();
+    let (_, _, data) = events
+        .iter()
+        .filter(|(c, topics, _)| {
+            c == contract
+                && topics.len() == 2
+                && Symbol::from_val(env, &topics.get(0).unwrap()) == symbol_short!("admin")
+                && Symbol::from_val(env, &topics.get(1).unwrap()) == action
+        })
+        .last()
+        .expect("admin event must be emitted");
+
+    // A bare-address payload would fail this decode; a tuple yields exactly one element.
+    let elements: Vec<Val> = FromVal::from_val(env, &data);
+    assert_eq!(elements.len(), 1, "admin event payload must be a one-element tuple");
+    let (emitted,): (Address,) = FromVal::from_val(env, &data);
+    assert_eq!(&emitted, expected);
+}
+
+/// `admin.pause` and `admin.unpause` carry the same `(address,)` payload from
+/// both AlertRegistry and WatcherRegistry, so a shared indexer needs one decoder.
+#[test]
+fn test_pause_events_share_singleton_tuple_shape_across_contracts() {
+    use soroban_sdk::symbol_short;
+
+    let (env, admin, alert_client, watcher_client) = setup();
+
+    alert_client.pause(&admin);
+    assert_admin_event_is_singleton_tuple(
+        &env,
+        &alert_client.address,
+        symbol_short!("pause"),
+        &admin,
+    );
+
+    watcher_client.pause(&admin);
+    assert_admin_event_is_singleton_tuple(
+        &env,
+        &watcher_client.address,
+        symbol_short!("pause"),
+        &admin,
+    );
+
+    alert_client.unpause(&admin);
+    assert_admin_event_is_singleton_tuple(
+        &env,
+        &alert_client.address,
+        symbol_short!("unpause"),
+        &admin,
+    );
+
+    watcher_client.unpause(&admin);
+    assert_admin_event_is_singleton_tuple(
+        &env,
+        &watcher_client.address,
+        symbol_short!("unpause"),
+        &admin,
+    );
+}
