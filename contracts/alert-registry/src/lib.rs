@@ -5816,19 +5816,8 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::InvalidRuleDescriptor`] if `rule` is not recognized.
     pub fn validate_rule(env: &Env, rule: &String) -> Result<(), ContractError> {
-        for descriptor in VALID_RULE_DESCRIPTORS {
-            if *rule == String::from_str(env, descriptor) {
-                return Ok(());
-            }
-        }
-        // Parameterized form `rule:<base>:min=<i128>` (#394).
-        let len = rule.len() as usize;
-        if len <= rule_params::MAX_RULE_LEN {
-            let mut buf = [0u8; rule_params::MAX_RULE_LEN];
-            rule.copy_into_slice(&mut buf[..len]);
-            if rule_params::parse_min_param(&buf[..len], &VALID_RULE_DESCRIPTORS).is_some() {
-                return Ok(());
-            }
+        if Self::rule_base_of(env, rule).is_some() {
+            return Ok(());
         }
         Err(ContractError::InvalidRuleDescriptor)
     }
@@ -5880,20 +5869,29 @@ impl AlertRegistry {
     ///
     /// Assumes `rule` has already passed [`AlertRegistry::validate_rule`].
     fn rule_base(env: &Env, rule: &String) -> String {
+        match Self::rule_base_of(env, rule) {
+            Some(base) => String::from_str(env, base),
+            None => rule.clone(),
+        }
+    }
+
+    /// Returns the recognized base descriptor for `rule` (bare or `<base>:min=<amount>`),
+    /// or `None` if `rule` is not recognized. Parses `rule` exactly once.
+    fn rule_base_of(env: &Env, rule: &String) -> Option<&'static str> {
         for descriptor in VALID_RULE_DESCRIPTORS {
             if *rule == String::from_str(env, descriptor) {
-                return String::from_str(env, descriptor);
+                return Some(descriptor);
             }
         }
         let len = rule.len() as usize;
         if len <= rule_params::MAX_RULE_LEN {
             let mut buf = [0u8; rule_params::MAX_RULE_LEN];
             rule.copy_into_slice(&mut buf[..len]);
-            if let Some(base) = rule_params::base_descriptor(&buf[..len], &VALID_RULE_DESCRIPTORS) {
-                return String::from_str(env, base);
+            if let Some((base, _)) = rule_params::parse_rule(&buf[..len], &VALID_RULE_DESCRIPTORS) {
+                return Some(base);
             }
         }
-        rule.clone()
+        None
     }
 }
 
