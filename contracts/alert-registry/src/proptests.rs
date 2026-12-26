@@ -920,7 +920,7 @@ fn run_tag_state_machine(actions: Vec<TagAction>) {
         // ── Invariant: AlertTags and TagIndex agree in both directions ────
         for (&id, alert) in &model {
             let on_chain_tags: std::collections::BTreeSet<String> = client
-                .get_alert_tags(&id)
+                .get_alert_tags(&owners[0], &id)
                 .iter()
                 .map(|t| t.to_string())
                 .collect();
@@ -934,7 +934,7 @@ fn run_tag_state_machine(actions: Vec<TagAction>) {
             // The index is scoped per owner (#729); union both owners' entries.
             let on_chain_ids: std::collections::BTreeSet<u64> = owners
                 .iter()
-                .flat_map(|owner| client.get_alert_ids_by_tag(owner, &tag).iter())
+                .flat_map(|owner| client.get_alert_ids_by_tag(&owners[0], owner, &tag).iter())
                 .collect();
             let expected_ids: std::collections::BTreeSet<u64> = model
                 .iter()

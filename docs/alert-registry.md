@@ -14,11 +14,12 @@ When a `WatcherRegistry` is configured, reads fall into two groups. The table in
 - `get_alert_expiry`, `is_alert_expired`
 - `get_alerts_by_owner`, `get_alerts_by_owner_paginated`, `get_alerts_by_owner_for_contract`
 - `get_alerts_for_contract`, `get_active_alerts_for_contract`, `get_contract_alerts_paginated`, `get_active_contract_alerts_paginated`, `get_active_contract_alerts_paged`, `get_alerts_by_ids`
+- `get_alert_tags`, `get_alert_ids_by_tag`, `get_alert_ids_by_tag_paginated` (tags are owner-defined labels, and the tag index enumerates which alerts carry a tag)
 
 **Public** (no `querier`, no watcher check). These return identifiers, numbers or flags, never alert configuration:
 
 - Counts: `get_alert_count`, `get_active_alert_count`, `get_non_removed_alert_count`, `get_active_contract_alert_count`. They return numbers only, not alert contents. Gating them was considered and not done: it would change every caller of these getters, and the existing entries already document them as ungated.
-- Alert metadata: `is_alert_suspended`, `get_pending_alert_transfer`, `get_alert_tags`, `get_alert_ids_by_tag`, `get_alert_ids_by_owner`.
+- Alert metadata: `is_alert_suspended`, `get_pending_alert_transfer`, `get_alert_ids_by_owner`.
 - Registry state: `get_min_sync_ledger`, `is_watcher_gating_enabled`, `get_watcher_registry`, `get_admin`, `get_schema_version`.
 
 Adding a read to either group means adding a row to the table in `read_policy_tests.rs`. The test fails until the new read matches its group.
@@ -1101,15 +1102,18 @@ Replaces the owner-defined tags on an alert. Tags are stored separately from `Al
 
 ### `get_alert_tags`
 
-Returns the tags stored for an alert. Returns an empty vec if no tags were set or if `config_id` does not identify an existing alert. Takes no `querier`, so it is not subject to watcher-gating.
+Returns the tags stored for an alert. Returns an empty vec if no tags were set or if `config_id` does not identify an existing alert. Gated: if a `WatcherRegistry` is configured, `querier` must be a registered watcher (see [Read access policy](#read-access-policy)). `get_alert_ids_by_tag` and `get_alert_ids_by_tag_paginated` are gated the same way.
 
 **Parameters**
 
 | Name | Type | Description |
 |---|---|---|
+| `querier` | `Address` | Caller address; checked against the `WatcherRegistry` when gating is enabled |
 | `config_id` | `u64` | Alert config ID |
 
-**Returns:** `Vec<String>`
+**Returns:** `Result<Vec<String>, ContractError>`
+
+**Errors:** `NotAWatcher` if watcher-gating is enabled and `querier` is not a registered watcher.
 
 ---
 
@@ -1332,6 +1336,8 @@ Returns the global live-alert ceiling, or `0` if none is set.
 
 Sets a ceiling on how many live alerts may target a single `target_contract`, summed over all owners. A value of `0` disables the limit. Registering an alert, or retargeting one with [`update_target_contract`](#update_target_contract), fails with `ContractAlertLimitExceeded` (code 14) when the target is full.
 
+This ceiling is shared by every owner, so it does not stop one owner from taking all of it. Independently of this limit, a single owner may hold at most `MAX_ALERTS_PER_OWNER_PER_CONTRACT` (32) alerts against one target; registrations, retargets and transfers beyond that fail with `OwnerContractLimitExceeded` (code 43). The cap is fixed in the contract and is not admin-configurable. Expired alerts count toward it until `prune_expired_alerts` removes them. It is a per-account cap: an attacker can still spread alerts across many owner addresses, so the admin per-contract limit remains the backstop for a fully determined attacker.
+
 **Requires auth:** `admin`
 
 **Parameters**
@@ -1532,6 +1538,7 @@ This includes admin moderation (`deactivate_alert_by_admin`, `unlock_alert_by_ad
 | `InvalidTtl` | 26 | `bump_alert` called with a TTL below `DEFAULT_TTL`, or `renew_alert_ttl_for` called with a TTL outside `DEFAULT_TTL..=MAX_TTL` |
 | `AdminTransferExpired` | 34 | `accept_admin_transfer` called after the proposal's `ADMIN_TRANSFER_EXPIRY_LEDGERS` (120,960 ledgers) have elapsed |
 | `IndexFull` | 40 | `register_alert`, `accept_alert_transfer`, or retarget would grow the owner's or target contract's index past `MAX_INDEX_ENTRIES` (4,096). Call `prune_owner_index` or `prune_contract_index` to drop expired IDs |
+| `OwnerContractLimitExceeded` | 43 | `register_alert`, `update_target_contract`, or `accept_alert_transfer` would give the owner more than `MAX_ALERTS_PER_OWNER_PER_CONTRACT` (32) alerts against one target contract. Call `prune_expired_alerts` to release slots held by expired alerts, or remove alerts |
 
 ---
 

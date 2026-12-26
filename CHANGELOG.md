@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — alert-registry tag queries honor watcher-gating (#727)
+
+- **Gated tag reads.** `get_alert_tags`, `get_alert_ids_by_tag` and `get_alert_ids_by_tag_paginated`
+  now take a `querier` and call the watcher check, so once a `WatcherRegistry` is configured only
+  registered watchers can enumerate tagged alerts. Non-watchers get `NotAWatcher`. These reads now
+  return `Result`. Their signatures changed, so update callers to pass `querier` first.
+
+### Fixed — alert-registry per-target alert quota exhaustion (#731)
+
+- **Per-owner-per-target cap.** An owner may hold at most `MAX_ALERTS_PER_OWNER_PER_CONTRACT` (32)
+  alerts against one target contract. `register_alert`, `update_target_contract` and
+  `accept_alert_transfer` fail with the new `OwnerContractLimitExceeded` (43) once the cap is
+  reached, so one account can no longer use up a target's shared per-contract quota or fill its
+  `ContractIndex`. Tracked by `DataKey::OwnerContractCount(owner, target)`; expired alerts release
+  their slot when pruned. Existing alerts written before this change are not counted until they
+  are removed or retargeted, so an owner may briefly exceed the cap on upgraded deployments.
+  `MAX_INDEX_ENTRIES` and the admin-set per-contract limit are unchanged.
+
 ### Removed — dead `watcher-gating` Cargo feature (alert-registry)
 
 - `alert-registry`'s `watcher-gating` feature (and the optional `watcher-registry`

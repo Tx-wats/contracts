@@ -4578,10 +4578,13 @@ fn test_full_tag_index_for_one_owner_does_not_block_another() {
         client.register_alert(&victim, &target, &str(&env, "victim"), &hash64(&env), &rules);
     client.set_alert_tags(&victim, &victim_id, &vec![&env, common.clone()]);
     assert_eq!(
-        client.get_alert_ids_by_tag(&victim, &common),
+        client.get_alert_ids_by_tag(&victim, &victim, &common),
         vec![&env, victim_id]
     );
-    assert_eq!(client.get_alert_ids_by_tag(&attacker, &common).len(), MAX_INDEX_ENTRIES);
+    assert_eq!(
+        client.get_alert_ids_by_tag(&attacker, &attacker, &common).len(),
+        MAX_INDEX_ENTRIES
+    );
 }
 
 #[test]
@@ -7532,7 +7535,7 @@ fn test_guardian_pause_emits_event() {
         .expect("admin.pause event must be emitted");
 
     let (_, _, data) = pause_event;
-    let emitted_caller: Address = soroban_sdk::FromVal::from_val(&env, &data);
+    let (emitted_caller,): (Address,) = soroban_sdk::FromVal::from_val(&env, &data);
     assert_eq!(
         emitted_caller, guardian,
         "pause event data must be the guardian address, not the admin address"
@@ -7778,15 +7781,15 @@ fn test_set_and_get_alert_tags() {
         &vec![&env, str(&env, "rule:transfer")],
     );
 
-    assert_eq!(client.get_alert_tags(&id).len(), 0);
+    assert_eq!(client.get_alert_tags(&owner, &id).len(), 0);
 
     let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
     client.set_alert_tags(&owner, &id, &tags);
-    assert_eq!(client.get_alert_tags(&id), tags);
+    assert_eq!(client.get_alert_tags(&owner, &id), tags);
 
     // Replacing with an empty vec clears the tags.
     client.set_alert_tags(&owner, &id, &vec![&env]);
-    assert_eq!(client.get_alert_tags(&id).len(), 0);
+    assert_eq!(client.get_alert_tags(&owner, &id).len(), 0);
 }
 
 // #730: get_alert_ids_by_tag_paginated walks the tag index in offset/limit windows.
@@ -7809,18 +7812,18 @@ fn test_get_alert_ids_by_tag_paginated_windows() {
         all.push_back(id);
     }
 
-    assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), all);
-    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &0, &2), all.slice(0..2));
-    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &2, &2), all.slice(2..3));
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag), all);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &0, &2), all.slice(0..2));
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &2, &2), all.slice(2..3));
     // Boundary: offset exactly at the end, and past it, both return empty.
-    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &3, &2).len(), 0);
-    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &u32::MAX, &2).len(), 0);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &3, &2).len(), 0);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &u32::MAX, &2).len(), 0);
     // Boundary: zero limit returns empty.
-    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &tag, &0, &0).len(), 0);
+    assert_eq!(client.get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &0, &0).len(), 0);
     // Unknown tag yields an empty page.
     assert_eq!(
         client
-            .get_alert_ids_by_tag_paginated(&owner, &str(&env, "missing"), &0, &10)
+            .get_alert_ids_by_tag_paginated(&owner, &owner, &str(&env, "missing"), &0, &10)
             .len(),
         0
     );
@@ -7847,21 +7850,21 @@ fn test_get_alert_ids_by_tag_paginated_caps_limit() {
     // An unbounded limit is clamped to MAX_PAGE_SIZE.
     assert_eq!(
         client
-            .get_alert_ids_by_tag_paginated(&owner, &tag, &0, &u32::MAX)
+            .get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &0, &u32::MAX)
             .len(),
         MAX_PAGE_SIZE
     );
     // The last existing slot is returned by the final page.
     assert_eq!(
         client
-            .get_alert_ids_by_tag_paginated(&owner, &tag, &MAX_PAGE_SIZE, &MAX_PAGE_SIZE)
+            .get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &MAX_PAGE_SIZE, &MAX_PAGE_SIZE)
             .len(),
         1
     );
     // Exactly MAX_PAGE_SIZE is accepted as a limit.
     assert_eq!(
         client
-            .get_alert_ids_by_tag_paginated(&owner, &tag, &0, &MAX_PAGE_SIZE)
+            .get_alert_ids_by_tag_paginated(&owner, &owner, &tag, &0, &MAX_PAGE_SIZE)
             .len(),
         MAX_PAGE_SIZE
     );
@@ -7882,13 +7885,13 @@ fn test_remove_alert_clears_tag_index() {
     let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
     client.set_alert_tags(&owner, &id, &tags);
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), vec![&env, id]);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag), vec![&env, id]);
     }
 
     client.remove_alert(&owner, &id);
 
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 0);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag).len(), 0);
     }
 }
 
@@ -7911,13 +7914,13 @@ fn test_batch_remove_alert_clears_tag_index() {
         client.set_alert_tags(&owner, &id, &tags);
     }
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 3);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag).len(), 3);
     }
 
     client.batch_remove_alert(&owner, &ids);
 
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 0);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag).len(), 0);
     }
 }
 
@@ -7936,13 +7939,13 @@ fn test_admin_remove_alert_clears_tag_index() {
     let tags = vec![&env, str(&env, "prod"), str(&env, "treasury")];
     client.set_alert_tags(&owner, &id, &tags);
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), vec![&env, id]);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag), vec![&env, id]);
     }
 
     client.remove_alert_by_admin(&admin, &id, &1u32);
 
     for tag in tags.iter() {
-        assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), 0);
+        assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag).len(), 0);
     }
 }
 
@@ -9167,7 +9170,7 @@ fn test_set_alerts_active_by_tag_is_bounded_and_resumable() {
     for _ in 0..total {
         register_tagged_alert(&env, &client, &owner, "prod");
     }
-    assert_eq!(client.get_alert_ids_by_tag(&owner, &tag).len(), total);
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag).len(), total);
 
     let cursor = client.set_alerts_active_by_tag(&owner, &tag, &false, &0);
     assert_eq!(cursor, MAX_TAG_TOGGLES_PER_CALL);

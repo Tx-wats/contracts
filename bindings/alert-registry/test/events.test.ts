@@ -27,7 +27,7 @@ describe("AlertRegistry decodeEvent", () => {
 
   it("decodes the full alert.register shape (ungated)", () => {
     const data = nativeToScVal([
-      nativeToScVal(3, { type: "u32" }),
+      nativeToScVal(4, { type: "u32" }),
       nativeToScVal(42n, { type: "u64" }),
       nativeToScVal(OWNER, { type: "address" }),
       nativeToScVal(TARGET, { type: "address" }),
@@ -39,7 +39,7 @@ describe("AlertRegistry decodeEvent", () => {
     expect(decoded).toMatchObject({
       kind: "alert.register",
       redacted: false,
-      schemaVersion: 3n,
+      schemaVersion: 4n,
       id: 42n,
       owner: OWNER,
       targetContract: TARGET,

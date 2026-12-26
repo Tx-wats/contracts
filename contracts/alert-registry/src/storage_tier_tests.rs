@@ -192,8 +192,8 @@ fn roundtrip_tags_and_tag_index() {
     );
     let tag = String::from_str(&env, "prod");
     client.set_alert_tags(&owner, &id, &vec![&env, tag.clone()]);
-    assert_eq!(client.get_alert_tags(&id), vec![&env, tag.clone()]);
-    assert_eq!(client.get_alert_ids_by_tag(&owner, &tag), vec![&env, id]);
+    assert_eq!(client.get_alert_tags(&owner, &id), vec![&env, tag.clone()]);
+    assert_eq!(client.get_alert_ids_by_tag(&owner, &owner, &tag), vec![&env, id]);
 }
 
 /// `DataKey::PruneCursor` — round-tripped via resumability rather than a

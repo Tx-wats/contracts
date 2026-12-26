@@ -49,6 +49,7 @@ fn test_read_access_policy_table() {
 
     watcher_client.register_watcher(&admin, &watcher);
     alert_client.set_watcher_registry(&admin, &watcher_client.address);
+    alert_client.set_alert_tags(&owner, &id, &vec![&env, String::from_str(&env, "prod")]);
 
     // `true` = gated: a stranger gets `NotAWatcher`.
     // `false` = public: a stranger gets the value like anyone else.
@@ -78,6 +79,17 @@ fn test_read_access_policy_table() {
         ("get_alert_active_flag", true, |c, q, _, id| {
             outcome(c.try_get_alert_active_flag(q, &id))
         }),
+        ("get_alert_tags", true, |c, q, _, id| {
+            outcome(c.try_get_alert_tags(q, &id))
+        }),
+        ("get_alert_ids_by_tag", true, |c, q, s, _| {
+            let tag = String::from_str(&c.env, "prod");
+            outcome(c.try_get_alert_ids_by_tag(q, s, &tag))
+        }),
+        ("get_alert_ids_by_tag_paginated", true, |c, q, s, _| {
+            let tag = String::from_str(&c.env, "prod");
+            outcome(c.try_get_alert_ids_by_tag_paginated(q, s, &tag, &0u32, &10u32))
+        }),
         ("get_alerts_by_owner", true, |c, q, s, _| {
             outcome(c.try_get_alerts_by_owner(q, s))
         }),
@@ -93,18 +105,14 @@ fn test_read_access_policy_table() {
         ("get_contract_alerts_paginated", true, |c, q, s, _| {
             outcome(c.try_get_contract_alerts_paginated(q, s, &0u32, &10u32))
         }),
-        // Public: no querier, no alert contents. Counts are aggregates; suspension,
-        // pending transfers and tags are documented as public metadata.
+        // Public: no querier, no alert contents. Counts are aggregates; suspension
+        // and pending transfers are documented as public metadata.
         ("is_alert_suspended", false, |c, _, _, id| {
             let _ = c.is_alert_suspended(&id);
             Ok(())
         }),
         ("get_pending_alert_transfer", false, |c, _, _, id| {
             let _ = c.get_pending_alert_transfer(&id);
-            Ok(())
-        }),
-        ("get_alert_tags", false, |c, _, _, id| {
-            let _ = c.get_alert_tags(&id);
             Ok(())
         }),
         ("get_alert_ids_by_owner", false, |c, _, s, _| {
