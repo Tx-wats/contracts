@@ -63,6 +63,9 @@ fn test_read_access_policy_table() {
         ("get_alert_status", true, |c, q, _, id| {
             outcome(c.try_get_alert_status(q, &id))
         }),
+        ("get_alert_status_by_owner_paginated", true, |c, q, s, _| {
+            outcome(c.try_get_alert_status_by_owner_paginated(q, s, &0u32, &10u32))
+        }),
         ("get_alert_expiry", true, |c, q, _, id| {
             outcome(c.try_get_alert_expiry(q, &id))
         }),

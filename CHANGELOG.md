@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — per-alert lifetime at registration (alert-registry)
+
+- **`register_alert_with_ttl`** (#735) registers an alert that stays alive for
+  `ttl` ledgers, between `DEFAULT_TTL` and `MAX_TTL`, instead of needing a renewal
+  about a day later. `ttl: None` keeps the `DEFAULT_TTL` behavior of `register_alert`.
+- **`AlertInput`** gains `ttl: Option<u32>`, honored by `batch_register_alert`.
+  Existing `AlertInput` literals must add `ttl: None`.
+
+### Added — paginated alert status by owner (alert-registry)
+
+- **`get_alert_status_by_owner_paginated`** (#744) returns a page of `AlertStatus`
+  snapshots for one owner's alerts, so dashboards no longer call
+  `get_alert_status` once per alert. It pages the owner index like
+  `get_alerts_by_owner_paginated` and is gated by the watcher registry like the
+  other alert reads.
+
 ### Removed — dead `watcher-gating` Cargo feature (alert-registry)
 
 - `alert-registry`'s `watcher-gating` feature (and the optional `watcher-registry`
@@ -76,6 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `get_alert_ids_by_tag_paginated(owner, tag, offset, limit)` returns one page of the alert IDs `owner` has tagged with `tag`. `limit` is clamped to `MAX_PAGE_SIZE` (100).
 - **Deprecated:** `get_alert_ids_by_tag` returns the whole tag index in one value. It still works and is scheduled for removal in `0.4.0`; migrate to the paginated form.
+
+### Changed — admin cleanup allowed while paused (#737)
+
+- `remove_alert_by_admin`, `deactivate_alert_by_admin` and `recount_owner_counters`
+  no longer return `Paused`, so an admin can moderate and repair alerts during the
+  incident that caused the pause. Owner-facing mutators remain blocked.
 
 ### Changed — alert TTL extension allowed while paused (#734)
 

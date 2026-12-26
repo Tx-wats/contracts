@@ -278,6 +278,7 @@ fn roundtrip_migration_cursor_resume() {
         );
     }
 
+    crate::tests::rewind_schema_version(&env, &client, 1);
     let from = client.get_schema_version();
     let to = from + 1;
     let cursor_after_first = client.migrate(&admin, &from, &to, &0u64);

@@ -1626,7 +1626,8 @@ impl WatcherRegistry {
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
     /// Returns [`ContractError::InvalidSchemaVersion`] if `from` does not match the
-    /// stored version or `to` is not greater than `from`.
+    /// stored version, if `to` is not `from + 1` (single-step only), or if `to`
+    /// exceeds [`CURRENT_SCHEMA_VERSION`].
     pub fn migrate(
         env: Env,
         caller: Address,
@@ -1638,7 +1639,9 @@ impl WatcherRegistry {
         Self::assert_admin(&env, &caller)?;
 
         let stored = Self::get_schema_version(env.clone());
-        if from != stored || to <= from {
+        // Only single steps up to CURRENT_SCHEMA_VERSION are allowed, so no
+        // version can be committed without the step it was introduced with.
+        if from != stored || to != from.saturating_add(1) || to > CURRENT_SCHEMA_VERSION {
             return Err(ContractError::InvalidSchemaVersion);
         }
 
@@ -4235,14 +4238,27 @@ mod tests {
             ContractError::InvalidSchemaVersion
         );
 
-        let next = CURRENT_SCHEMA_VERSION + 1;
+        // `to` may not exceed CURRENT_SCHEMA_VERSION, and steps must be single.
         assert_eq!(
             client
-                .try_migrate(&admin, &CURRENT_SCHEMA_VERSION, &next, &0)
+                .try_migrate(&admin, &CURRENT_SCHEMA_VERSION, &(CURRENT_SCHEMA_VERSION + 1), &0)
+                .unwrap_err()
+                .unwrap(),
+            ContractError::InvalidSchemaVersion
+        );
+        assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
+
+        // Rewind to 0 and run the single step 0 -> CURRENT_SCHEMA_VERSION.
+        env.as_contract(&client.address, || {
+            env.storage().instance().remove(&DataKey::SchemaVersion);
+        });
+        assert_eq!(
+            client
+                .try_migrate(&admin, &0, &CURRENT_SCHEMA_VERSION, &0)
                 .unwrap(),
             Ok(0)
         );
-        assert_eq!(client.get_schema_version(), next);
+        assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
     }
 
     /// Regression test for #410 — a direct `transfer_admin` must clear a

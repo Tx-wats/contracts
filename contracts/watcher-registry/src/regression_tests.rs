@@ -1298,26 +1298,44 @@ fn test_legacy_initialize_sets_schema_version_when_absent() {
 /// `migrate` validates its arguments.
 #[test]
 fn test_schema_version_and_migrate_validation() {
-    let (_env, _admin, client) = setup();
+    let (env, admin, client) = setup();
 
     assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
 
     // `from` must match the stored schema version.
-    let res = client.try_migrate(&(CURRENT_SCHEMA_VERSION + 1), &CURRENT_SCHEMA_VERSION);
-    assert_eq!(res.unwrap_err().unwrap(), ContractError::SchemaMismatch);
-
-    // `to` must be strictly greater than `from`.
-    let res = client.try_migrate(&CURRENT_SCHEMA_VERSION, &CURRENT_SCHEMA_VERSION);
+    let res = client.try_migrate(
+        &admin,
+        &(CURRENT_SCHEMA_VERSION + 1),
+        &(CURRENT_SCHEMA_VERSION + 2),
+        &0,
+    );
     assert_eq!(res.unwrap_err().unwrap(), ContractError::InvalidSchemaVersion);
 
-    // A valid migration advances the stored version.
+    // `to` must be strictly greater than `from`.
+    let res = client.try_migrate(&admin, &CURRENT_SCHEMA_VERSION, &CURRENT_SCHEMA_VERSION, &0);
+    assert_eq!(res.unwrap_err().unwrap(), ContractError::InvalidSchemaVersion);
+
+    // `to` must not exceed CURRENT_SCHEMA_VERSION.
+    let res = client.try_migrate(
+        &admin,
+        &CURRENT_SCHEMA_VERSION,
+        &(CURRENT_SCHEMA_VERSION + 1),
+        &0,
+    );
+    assert_eq!(res.unwrap_err().unwrap(), ContractError::InvalidSchemaVersion);
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
+
+    // A valid single step advances the stored version.
+    env.as_contract(&client.address, || {
+        env.storage().instance().remove(&DataKey::SchemaVersion);
+    });
     assert_eq!(
         client
-            .try_migrate(&CURRENT_SCHEMA_VERSION, &(CURRENT_SCHEMA_VERSION + 1))
+            .try_migrate(&admin, &0, &CURRENT_SCHEMA_VERSION, &0)
             .unwrap(),
-        Ok(())
+        Ok(0)
     );
-    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION + 1);
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
 }
 
 /// Regression test for #755: every admin handover path (direct transfer,

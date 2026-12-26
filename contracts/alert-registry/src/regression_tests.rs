@@ -441,6 +441,7 @@ fn test_migrate_v1_to_v2_rebuilds_legacy_owner_counters() {
         storage.set(&LegacyDataKey::OwnerActiveCount(owner_b.clone()), &3u32);
     });
 
+    crate::tests::rewind_schema_version(&env, &client, 1);
     // First page covers IDs 0..50: owner_a is rebuilt, owner_b is not yet reached.
     assert_eq!(client.migrate(&admin, &1, &2, &0u64), 50u64);
     assert_eq!(client.get_schema_version(), 1);
@@ -473,7 +474,8 @@ fn test_migrate_v1_to_v2_rebuilds_legacy_owner_counters() {
 /// so a version can never be committed without its step.
 #[test]
 fn test_migrate_rejects_unregistered_step() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    crate::tests::rewind_schema_version(&env, &client, 1);
     let result = client.try_migrate(&admin, &1, &3, &0u64);
     assert_eq!(result, Err(Ok(ContractError::InvalidSchemaVersion)));
     assert_eq!(client.get_schema_version(), 1);
@@ -1476,10 +1478,48 @@ fn test_regression_mutators_refresh_indexes_they_leave() {
 
 // ── #203: pause freezes every state-mutating entry point ─────────────────────
 
+/// Issue #737: admin moderation and counter repair stay usable while paused,
+/// so an incident can be cleaned up during the pause that caused it. Owners
+/// stay frozen during the same pause.
+#[test]
+fn test_regression_admin_cleanup_allowed_while_paused() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let rules = vec![&env, str(&env, "rule:transfer")];
+
+    let removed = client.register_alert(&owner, &target, &str(&env, "R"), &hash64(&env), &rules);
+    let suspended = client.register_alert(&owner, &target, &str(&env, "S"), &hash64(&env), &rules);
+
+    client.pause(&admin);
+
+    assert_eq!(
+        client.try_deactivate_alert_by_admin(&admin, &suspended, &1u32).unwrap(),
+        Ok(())
+    );
+    assert_eq!(
+        client.try_remove_alert_by_admin(&admin, &removed, &1u32).unwrap(),
+        Ok(())
+    );
+    assert_eq!(client.try_recount_owner_counters(&admin, &owner).unwrap(), Ok(0));
+
+    assert!(!client.get_alert(&owner, &suspended).unwrap().active);
+    assert!(client.get_alert(&owner, &removed).is_none());
+
+    assert_eq!(
+        client
+            .try_update_label(&owner, &suspended, &str(&env, "Blocked"))
+            .unwrap_err()
+            .unwrap(),
+        ContractError::Paused
+    );
+}
+
 /// Regression test for #203 (table-driven): `pause` is documented as freezing
 /// every state-mutating call, but several mutators skipped the check. Call
 /// each one while paused and expect `Paused`; the documented exemptions
-/// (`pause`, `unpause`, `initialize`, `upgrade`) are not in the table.
+/// (`pause`, `unpause`, `initialize`, `upgrade`, admin cleanup; see
+/// `test_regression_admin_cleanup_allowed_while_paused`) are not in the table.
 #[test]
 fn test_regression_every_mutator_rejects_while_paused() {
     let (env, admin, client) = setup();
@@ -1497,7 +1537,7 @@ fn test_regression_every_mutator_rejects_while_paused() {
     client.pause(&admin);
 
     let paused = ContractError::Paused;
-    let checks: [(&str, ContractError); 25] = [
+    let checks: [(&str, ContractError); 23] = [
         (
             "transfer_admin",
             client
@@ -1558,6 +1598,7 @@ fn test_regression_every_mutator_rejects_while_paused() {
                         label: str(&env, "D"),
                         webhook_hash: hash64(&env),
                         rules: rules.clone(),
+                        ttl: None,
                     },
                 ])
                 .unwrap_err()
@@ -1638,20 +1679,6 @@ fn test_regression_every_mutator_rejects_while_paused() {
             "prune_expired_alerts",
             client
                 .try_prune_expired_alerts(&owner)
-                .unwrap_err()
-                .unwrap(),
-        ),
-        (
-            "remove_alert_by_admin",
-            client
-                .try_remove_alert_by_admin(&admin, &id, &1u32)
-                .unwrap_err()
-                .unwrap(),
-        ),
-        (
-            "deactivate_alert_by_admin",
-            client
-                .try_deactivate_alert_by_admin(&admin, &id, &1u32)
                 .unwrap_err()
                 .unwrap(),
         ),
@@ -2086,6 +2113,7 @@ fn test_regression_empty_rules_are_rejected() {
         label: str(&env, "B"),
         webhook_hash: hash64(&env),
         rules: vec![&env],
+        ttl: None,
     };
     assert_eq!(
         client

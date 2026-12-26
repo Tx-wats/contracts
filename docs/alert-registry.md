@@ -10,7 +10,7 @@ When a `WatcherRegistry` is configured, reads fall into two groups. The table in
 
 **Gated** (`querier` must be a registered watcher; otherwise `NotAWatcher`). These expose alert contents, or the expiry that [`get_alert_status`](#get_alert_status) already reports:
 
-- `get_alert`, `get_alert_active`, `get_alert_active_flag`, `get_alert_status`, `get_alert_owner`, `get_webhook_proposal_ledger`
+- `get_alert`, `get_alert_active`, `get_alert_active_flag`, `get_alert_status`, `get_alert_status_by_owner_paginated`, `get_alert_owner`, `get_webhook_proposal_ledger`
 - `get_alert_expiry`, `is_alert_expired`
 - `get_alerts_by_owner`, `get_alerts_by_owner_paginated`, `get_alerts_by_owner_for_contract`
 - `get_alerts_for_contract`, `get_active_alerts_for_contract`, `get_contract_alerts_paginated`, `get_active_contract_alerts_paginated`, `get_active_contract_alerts_paged`, `get_alerts_by_ids`

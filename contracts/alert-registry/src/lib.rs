@@ -311,7 +311,7 @@ pub mod instance_key {
 /// Current storage schema version written by a fresh deployment.
 ///
 /// Bumped only via [`AlertRegistry::migrate`]; see `docs/upgrade-guide.md`.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Maximum number of owner-defined tags stored per alert (#395).
 pub const MAX_TAGS_PER_ALERT: u32 = 8;
@@ -575,6 +575,8 @@ pub struct AlertInput {
     pub webhook_hash: BytesN<32>,
     /// Rule identifiers that should trigger the alert.
     pub rules: Vec<String>,
+    /// Lifetime in ledgers, between [`DEFAULT_TTL`] and [`MAX_TTL`]. `None` uses [`DEFAULT_TTL`].
+    pub ttl: Option<u32>,
 }
 
 /// One entry for [`AlertRegistry::batch_propose_webhook`] and
@@ -838,7 +840,8 @@ impl AlertRegistry {
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the admin.
     /// Returns [`ContractError::SchemaVersionMismatch`] if `from` does not
     /// match [`AlertRegistry::get_schema_version`].
-    /// Returns [`ContractError::InvalidSchemaVersion`] if `to <= from`.
+    /// Returns [`ContractError::InvalidSchemaVersion`] if `to <= from`, if `to`
+    /// exceeds [`CURRENT_SCHEMA_VERSION`], or if `(from, to)` is not a registered step.
     /// Returns [`ContractError::MigrationCursorMismatch`] if `cursor` does not
     /// match the on-chain cursor stored from the previous call.
     ///
@@ -860,7 +863,7 @@ impl AlertRegistry {
         if current != from {
             return Err(ContractError::SchemaVersionMismatch);
         }
-        if to <= from {
+        if to <= from || to > CURRENT_SCHEMA_VERSION {
             return Err(ContractError::InvalidSchemaVersion);
         }
         let step = Self::migration_step(from, to).ok_or(ContractError::InvalidSchemaVersion)?;
@@ -1238,7 +1241,11 @@ impl AlertRegistry {
     /// - `bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for`, so alerts
     ///   stay live through a long pause. They change only storage TTLs, never
     ///   alert content, and without them every unbumped alert would archive
-    ///   after [`DEFAULT_TTL`] (~24 hours).
+    ///   after [`DEFAULT_TTL`] (~24 hours);
+    /// - admin cleanup: `remove_alert_by_admin`, `deactivate_alert_by_admin` and
+    ///   `recount_owner_counters`, so an admin can moderate and repair alerts
+    ///   during the incident that caused the pause. They are admin-only; owners
+    ///   stay frozen.
     ///
     /// Either the **admin** or the configured **guardian** (see
     /// [`AlertRegistry::set_guardian`]) may call `pause`. Only the admin may
@@ -1861,6 +1868,35 @@ impl AlertRegistry {
         webhook_hash: BytesN<32>,
         rules: Vec<String>,
     ) -> Result<u64, ContractError> {
+        Self::register_alert_with_ttl(
+            env,
+            owner,
+            target_contract,
+            label,
+            webhook_hash,
+            rules,
+            None,
+        )
+    }
+
+    /// Like [`AlertRegistry::register_alert`], but keeps the new alert alive for
+    /// `ttl` ledgers instead of [`DEFAULT_TTL`]. `None` uses [`DEFAULT_TTL`].
+    ///
+    /// # Auth
+    /// Requires a valid Stellar auth signature from `owner`.
+    ///
+    /// # Errors
+    /// Returns [`ContractError::InvalidTtl`] if `ttl` is below [`DEFAULT_TTL`] or above [`MAX_TTL`].
+    /// Otherwise returns the same errors as [`AlertRegistry::register_alert`].
+    pub fn register_alert_with_ttl(
+        env: Env,
+        owner: Address,
+        target_contract: Address,
+        label: String,
+        webhook_hash: BytesN<32>,
+        rules: Vec<String>,
+        ttl: Option<u32>,
+    ) -> Result<u64, ContractError> {
         owner.require_auth();
         Self::assert_not_paused(&env)?;
 
@@ -1872,6 +1908,10 @@ impl AlertRegistry {
         }
         Self::assert_valid_label(&label)?;
         Self::assert_valid_webhook_hash(&webhook_hash)?;
+        let ttl = ttl.unwrap_or(DEFAULT_TTL);
+        if !(DEFAULT_TTL..=MAX_TTL).contains(&ttl) {
+            return Err(ContractError::InvalidTtl);
+        }
 
         Self::validate_rules(&env, &rules)?;
         Self::assert_global_alert_limit(&env)?;
@@ -1898,10 +1938,11 @@ impl AlertRegistry {
 
         Self::push_owner_index(&env, &owner, id)?;
         Self::push_contract_index(&env, &target_contract, id)?;
-        Self::persist_alert(&env, id, &config);
         // New alerts start active, so seed the O(1) active counter (#385).
         Self::adjust_owner_active_count(&env, &owner, 1);
         Self::set_live_alert_count(&env, Self::get_live_alert_count(&env).saturating_add(1));
+        // Persist last so the TTL extension also covers the counters created above.
+        Self::persist_alert_with_ttl(&env, id, &config, ttl);
 
         // #585: a public `alert.register` event that carries the full config
         // (#402) leaks the label, webhook hash and rules to every indexer,
@@ -2829,6 +2870,9 @@ impl AlertRegistry {
     ///
     /// `reason` must be in `1..=MAX_ADMIN_REASON_CODE` (#738).
     ///
+    /// Allowed while paused, like the other admin moderation entrypoints, so an
+    /// incident can be cleaned up during the pause.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
     /// # Errors
@@ -2847,7 +2891,6 @@ impl AlertRegistry {
     ) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
-        Self::assert_not_paused(&env)?;
         Self::assert_valid_admin_reason(reason)?;
 
         let config: AlertConfig = env
@@ -2880,13 +2923,14 @@ impl AlertRegistry {
     /// `reason` must be in `1..=MAX_ADMIN_REASON_CODE` and is stored with the
     /// suspension, so it is returned as [`AlertStatus::suspension_reason`] (#738).
     ///
+    /// Allowed while paused, so an incident can be contained during the pause.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
     /// # Errors
     /// Returns [`ContractError::AlertNotFound`] if `config_id` does not identify an existing alert.
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
-    /// Returns [`ContractError::Paused`] while the contract is paused.
     /// Returns [`ContractError::InvalidAdminReason`] if `reason` is out of range.
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("admin_off"))` with data `(id: u64, admin: Address, reason: u32)`
@@ -2899,7 +2943,6 @@ impl AlertRegistry {
     ) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
-        Self::assert_not_paused(&env)?;
         Self::assert_valid_admin_reason(reason)?;
 
         let mut config = Self::load_alert(&env, config_id)?;
@@ -3265,13 +3308,14 @@ impl AlertRegistry {
         let mut ids: Vec<u64> = vec![&env];
         for i in 0..inputs.len() {
             let input = inputs.get(i).unwrap();
-            let id = Self::register_alert(
+            let id = Self::register_alert_with_ttl(
                 env.clone(),
                 input.owner,
                 input.target_contract,
                 input.label,
                 input.webhook_hash,
                 input.rules,
+                input.ttl,
             )?;
             ids.push_back(id);
         }
@@ -3782,6 +3826,40 @@ impl AlertRegistry {
         Ok(())
     }
 
+    /// Build the [`AlertStatus`] snapshot for an alert whose config is already loaded.
+    fn build_alert_status(env: &Env, config_id: u64, config: AlertConfig) -> AlertStatus {
+        let is_suspended = Self::is_alert_suspended(env, config_id);
+        let is_snoozed = Self::is_snoozed(env, config_id);
+        let is_expired = Self::alert_is_expired(env, config_id);
+        let is_currently_active = config.active && !is_suspended && !is_snoozed && !is_expired;
+
+        AlertStatus {
+            config,
+            is_currently_active,
+            is_suspended,
+            suspension_reason: env
+                .storage()
+                .persistent()
+                .get(&DataKey::AdminSuspensionReason(config_id)),
+            snoozed_until_ledger: env
+                .storage()
+                .persistent()
+                .get(&DataKey::SnoozeUntil(config_id)),
+            expires_at_ledger: env
+                .storage()
+                .persistent()
+                .get(&DataKey::AlertExpiry(config_id)),
+            pending_transfer: env
+                .storage()
+                .persistent()
+                .get(&DataKey::PendingTransfer(config_id)),
+            webhook_proposal_ledger: env
+                .storage()
+                .persistent()
+                .get(&DataKey::WebhookProposalLedger(config_id)),
+        }
+    }
+
     /// Returns `true` if `config_id` is currently snoozed (see
     /// [`AlertRegistry::snooze_alert`]).
     #[must_use]
@@ -4180,38 +4258,46 @@ impl AlertRegistry {
             .storage()
             .persistent()
             .get::<DataKey, AlertConfig>(&DataKey::Alert(config_id))
-            .map(|config| {
-                let is_suspended = Self::is_alert_suspended(&env, config_id);
-                let is_snoozed = Self::is_snoozed(&env, config_id);
-                let is_expired = Self::alert_is_expired(&env, config_id);
-                let is_currently_active = config.active && !is_suspended && !is_snoozed && !is_expired;
+            .map(|config| Self::build_alert_status(&env, config_id, config)))
+    }
 
-                AlertStatus {
-                    config,
-                    is_currently_active,
-                    is_suspended,
-                    suspension_reason: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::AdminSuspensionReason(config_id)),
-                    snoozed_until_ledger: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::SnoozeUntil(config_id)),
-                    expires_at_ledger: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::AlertExpiry(config_id)),
-                    pending_transfer: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::PendingTransfer(config_id)),
-                    webhook_proposal_ledger: env
-                        .storage()
-                        .persistent()
-                        .get(&DataKey::WebhookProposalLedger(config_id)),
-                }
-            }))
+    /// Get a page of [`AlertStatus`] snapshots for alerts owned by `owner`
+    /// (offset + limit), so a dashboard can explain every alert it lists in one
+    /// read instead of calling [`AlertRegistry::get_alert_status`] per alert (#744).
+    ///
+    /// Pages the owner index exactly like [`AlertRegistry::get_alerts_by_owner_paginated`]:
+    /// `limit` is clamped to [`MAX_PAGE_SIZE`], and `offset`/`limit` count index
+    /// slots. Missing alerts are skipped.
+    ///
+    /// If a `WatcherRegistry` is configured, `querier` must be a registered
+    /// watcher or the call returns [`ContractError::NotAWatcher`].
+    /// # Errors
+    /// Returns [`ContractError::NotAWatcher`] if a watcher registry is configured
+    /// and `querier` is not a registered watcher.
+    pub fn get_alert_status_by_owner_paginated(
+        env: Env,
+        querier: Address,
+        owner: Address,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<AlertStatus>, ContractError> {
+        Self::assert_watcher_if_configured(&env, &querier)?;
+        let ids = Self::owner_index(&env, &owner);
+        let count = ids.len();
+        let first = offset.min(count);
+        let last = offset.saturating_add(limit.min(MAX_PAGE_SIZE)).min(count);
+        let mut out: Vec<AlertStatus> = vec![&env];
+        for i in first..last {
+            let id = ids.get(i).unwrap();
+            if let Some(config) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, AlertConfig>(&DataKey::Alert(id))
+            {
+                out.push_back(Self::build_alert_status(&env, id, config));
+            }
+        }
+        Ok(out)
     }
 
     /// Get the ledger sequence at which the pending webhook proposal was made.
@@ -4721,6 +4807,8 @@ impl AlertRegistry {
     #[must_use]
     /// Admin repair entrypoint: rescans `owner`'s registered alerts, recalculates
     /// the accurate active alert count, and resets `DataKey::OwnerActiveCount`.
+    ///
+    /// Allowed while paused, like the other admin moderation entrypoints.
     pub fn recount_owner_counters(
         env: Env,
         admin: Address,
@@ -5353,11 +5441,17 @@ impl AlertRegistry {
     /// The owner and contract indexes must already contain `config_id`, so
     /// callers that move an alert between indexes update them first.
     fn persist_alert(env: &Env, config_id: u64, config: &AlertConfig) {
+        Self::persist_alert_with_ttl(env, config_id, config, DEFAULT_TTL);
+    }
+
+    /// Like [`AlertRegistry::persist_alert`], but extends every entry to `ttl`
+    /// ledgers instead of [`DEFAULT_TTL`].
+    fn persist_alert_with_ttl(env: &Env, config_id: u64, config: &AlertConfig, ttl: u32) {
         let storage = env.storage().persistent();
         storage.set(&DataKey::Alert(config_id), config);
         storage.set(&DataKey::AlertActive(config_id), &config.active);
         storage.set(&DataKey::AlertTarget(config_id), &config.target_contract);
-        Self::touch_alert(env, config_id, config, DEFAULT_TTL);
+        Self::touch_alert(env, config_id, config, ttl);
     }
 
     /// Extend the TTL of an alert and of every entry it depends on to `ttl`
@@ -9577,6 +9671,130 @@ mod tests_legacy {
         let (_, _, data) = bump_event.unwrap();
         let (_, emitted_ttl): (u64, u32) = soroban_sdk::FromVal::from_val(&env, &data);
         assert_eq!(emitted_ttl, requested_ttl);
+    }
+
+    // B-4a. register_alert without a TTL uses DEFAULT_TTL for the alert and its indexes
+    #[test]
+    fn test_register_alert_defaults_to_default_ttl() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(AlertRegistry, (&Address::generate(&env),));
+        let client = AlertRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let id = client.register_alert(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        );
+
+        let ttl_of = |key: DataKey| {
+            env.as_contract(&contract_id, || env.storage().persistent().get_ttl(&key))
+        };
+        assert_eq!(ttl_of(DataKey::Alert(id)), DEFAULT_TTL);
+        assert_eq!(ttl_of(DataKey::OwnerIndex(owner.clone())), DEFAULT_TTL);
+    }
+
+    // B-4b. register_alert_with_ttl extends the alert and its indexes to the requested TTL
+    #[test]
+    fn test_register_alert_with_ttl_extends_to_requested_ttl() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(AlertRegistry, (&Address::generate(&env),));
+        let client = AlertRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let id = client.register_alert_with_ttl(
+            &owner,
+            &target,
+            &str(&env, "Alert"),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+            &Some(MAX_TTL),
+        );
+
+        let ttl_of = |key: DataKey| {
+            env.as_contract(&contract_id, || env.storage().persistent().get_ttl(&key))
+        };
+        assert_eq!(ttl_of(DataKey::Alert(id)), MAX_TTL);
+        assert_eq!(ttl_of(DataKey::AlertActive(id)), MAX_TTL);
+        assert_eq!(ttl_of(DataKey::OwnerIndex(owner.clone())), MAX_TTL);
+        assert_eq!(ttl_of(DataKey::ContractIndex(target.clone())), MAX_TTL);
+        assert_eq!(ttl_of(DataKey::OwnerLiveCount(owner.clone())), MAX_TTL);
+
+        // The alert must survive past the default lifetime without a renewal.
+        env.ledger()
+            .with_mut(|li| li.sequence_number += DEFAULT_TTL + 10);
+        assert!(client.get_alert(&owner, &id).is_some());
+    }
+
+    // B-4c. register_alert_with_ttl rejects TTLs outside [DEFAULT_TTL, MAX_TTL]
+    #[test]
+    fn test_register_alert_with_ttl_rejects_out_of_range() {
+        let (env, _admin, client) = setup();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        for ttl in [DEFAULT_TTL - 1, MAX_TTL + 1] {
+            assert_eq!(
+                client
+                    .try_register_alert_with_ttl(
+                        &owner,
+                        &target,
+                        &str(&env, "Alert"),
+                        &hash64(&env),
+                        &vec![&env, str(&env, "rule:transfer")],
+                        &Some(ttl),
+                    )
+                    .unwrap_err()
+                    .unwrap(),
+                ContractError::InvalidTtl
+            );
+        }
+        assert_eq!(client.get_alert_count(), 0);
+    }
+
+    // B-4d. batch_register_alert honours a per-input TTL and falls back to DEFAULT_TTL
+    #[test]
+    fn test_batch_register_alert_with_ttl() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(AlertRegistry, (&Address::generate(&env),));
+        let client = AlertRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let input = |label: &str, ttl: Option<u32>| AlertInput {
+            owner: owner.clone(),
+            target_contract: target.clone(),
+            label: str(&env, label),
+            webhook_hash: hash64(&env),
+            rules: vec![&env, str(&env, "rule:transfer")],
+            ttl,
+        };
+        let ids = client.batch_register_alert(&vec![
+            &env,
+            input("A", Some(MAX_TTL)),
+            input("B", None),
+        ]);
+
+        let ttl_of = |key: DataKey| {
+            env.as_contract(&contract_id, || env.storage().persistent().get_ttl(&key))
+        };
+        assert_eq!(ttl_of(DataKey::Alert(ids.get(0).unwrap())), MAX_TTL);
+        assert_eq!(ttl_of(DataKey::Alert(ids.get(1).unwrap())), DEFAULT_TTL);
+
+        assert_eq!(
+            client
+                .try_batch_register_alert(&vec![&env, input("C", Some(DEFAULT_TTL - 1))])
+                .unwrap_err()
+                .unwrap(),
+            ContractError::InvalidTtl
+        );
     }
 
     // B-5. bump_alert emits the correct event shape (topic + data)

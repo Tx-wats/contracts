@@ -3384,6 +3384,7 @@ fn alert_input(env: &Env, owner: &Address, target: &Address, label: &str) -> Ale
         label: str(env, label),
         webhook_hash: hash64(env),
         rules: vec![env],
+        ttl: None,
     }
 }
 
@@ -6714,6 +6715,63 @@ fn test_get_alerts_by_owner_paginated() {
     assert_eq!(empty.len(), 0);
 }
 
+// 18b. get_alert_status_by_owner_paginated (#744) — status snapshots for one
+// owner's alerts, paged over the owner index, so dashboards need no per-alert calls.
+#[test]
+fn test_get_alert_status_by_owner_paginated() {
+    let (env, admin, client) = setup();
+    let owner = Address::generate(&env);
+    let other = Address::generate(&env);
+    let target = Address::generate(&env);
+
+    let mut ids = vec![&env];
+    for label in ["A", "B", "C"] {
+        ids.push_back(client.register_alert(
+            &owner,
+            &target,
+            &str(&env, label),
+            &hash64(&env),
+            &vec![&env, str(&env, "rule:transfer")],
+        ));
+    }
+    // Another owner's alert must not leak into this owner's pages.
+    client.register_alert(
+        &other,
+        &target,
+        &str(&env, "Other"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    // id 0 suspended by admin with a reason; id 1 snoozed by its owner.
+    client.deactivate_alert_by_admin(&admin, &ids.get(0).unwrap(), &7u32);
+    let until = env.ledger().sequence() + 100;
+    client.snooze_alert(&owner, &ids.get(1).unwrap(), &until);
+
+    let page1 = client.get_alert_status_by_owner_paginated(&owner, &owner, &0u32, &2u32);
+    assert_eq!(page1.len(), 2);
+    let suspended = page1.get(0).unwrap();
+    assert_eq!(suspended.config.label, str(&env, "A"));
+    assert!(suspended.is_suspended);
+    assert_eq!(suspended.suspension_reason, Some(7u32));
+    assert!(!suspended.is_currently_active);
+    let snoozed = page1.get(1).unwrap();
+    assert_eq!(snoozed.config.label, str(&env, "B"));
+    assert_eq!(snoozed.snoozed_until_ledger, Some(until));
+    assert!(!snoozed.is_currently_active);
+
+    let page2 = client.get_alert_status_by_owner_paginated(&owner, &owner, &2u32, &2u32);
+    assert_eq!(page2.len(), 1);
+    let live = page2.get(0).unwrap();
+    assert_eq!(live.config.label, str(&env, "C"));
+    assert!(live.is_currently_active);
+    assert!(!live.is_suspended);
+
+    // Offset beyond the owner's index returns an empty page.
+    let empty = client.get_alert_status_by_owner_paginated(&owner, &owner, &10u32, &2u32);
+    assert_eq!(empty.len(), 0);
+}
+
 // 18c. get_alerts_by_owner_for_contract (#399) — intersection of the owner
 // and contract indexes, paginated over the owner index.
 #[test]
@@ -8428,9 +8486,20 @@ fn test_schema_version_set_by_constructor() {
     assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
 }
 
+/// Move the stored schema version back to `version`. A fresh deployment starts
+/// at `CURRENT_SCHEMA_VERSION`, so tests that run the 1 -> 2 step rewind first.
+pub(crate) fn rewind_schema_version(env: &Env, client: &AlertRegistryClient<'_>, version: u32) {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&instance_key::SCHEMAV, &version);
+    });
+}
+
 #[test]
 fn test_migrate_advances_schema_version() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     assert_eq!(client.get_schema_version(), 1);
 
     let _cursor = client.migrate(&admin, &1, &2, &0u64);
@@ -8454,9 +8523,24 @@ fn test_migrate_rejects_schema_mismatch() {
 
 #[test]
 fn test_migrate_rejects_non_increasing_version() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     let result = client.try_migrate(&admin, &1, &1, &0u64);
     assert_eq!(result, Err(Ok(ContractError::InvalidSchemaVersion)));
+}
+
+#[test]
+fn test_migrate_rejects_target_above_current() {
+    let (_env, admin, client) = setup();
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
+    let result = client.try_migrate(
+        &admin,
+        &CURRENT_SCHEMA_VERSION,
+        &(CURRENT_SCHEMA_VERSION + 1),
+        &0u64,
+    );
+    assert_eq!(result, Err(Ok(ContractError::InvalidSchemaVersion)));
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
 }
 
 // ── #584: migrate — resume, overflow, skip-attempt tests ─────────────────────
@@ -8464,7 +8548,8 @@ fn test_migrate_rejects_non_increasing_version() {
 /// Passing cursor = 0 to a fresh migration succeeds.
 #[test]
 fn test_migrate_first_call_requires_zero_cursor() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     // No alerts registered, so the migration completes in a single call.
     let cursor = client.migrate(&admin, &1, &2, &0u64);
     assert_eq!(cursor, 0u64);
@@ -8474,7 +8559,8 @@ fn test_migrate_first_call_requires_zero_cursor() {
 /// A non-zero cursor on the first call is rejected.
 #[test]
 fn test_migrate_rejects_skip_on_first_call() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     let result = client.try_migrate(&admin, &1, &2, &1u64);
     assert_eq!(result, Err(Ok(ContractError::MigrationCursorMismatch)));
     // Schema version must not have changed.
@@ -8501,6 +8587,7 @@ fn test_migrate_resume_enforces_on_chain_cursor() {
         );
     }
 
+    rewind_schema_version(&env, &client, 1);
     // First pass: cursor must start at 0.
     let after_first = client.migrate(&admin, &1, &2, &0u64);
     assert_eq!(after_first, 50u64);
@@ -8528,7 +8615,8 @@ fn test_migrate_resume_enforces_on_chain_cursor() {
 /// near-maximal cursor value.
 #[test]
 fn test_migrate_no_overflow_at_large_cursor() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     // With zero alerts, total == 0, so next_cursor == 0 regardless of the
     // arithmetic path.  The important thing is that the call does not panic
     // when cursor is a large value already equal to total (0 in this case).
@@ -8543,7 +8631,8 @@ fn test_migrate_no_overflow_at_large_cursor() {
 /// migrate must succeed even when the contract is paused.
 #[test]
 fn test_migrate_allowed_while_paused() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     client.pause(&admin).unwrap();
     assert!(client.is_paused());
 

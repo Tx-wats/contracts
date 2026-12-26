@@ -127,8 +127,11 @@ fn roundtrip_guardian() {
 /// `DataKey::SchemaVersion`.
 #[test]
 fn roundtrip_schema_version() {
-    let (_env, admin, client) = setup();
-    let before = client.get_schema_version();
-    client.migrate(&admin, &before, &(before + 1), &0);
-    assert_eq!(client.get_schema_version(), before + 1);
+    let (env, admin, client) = setup();
+    // Only steps up to CURRENT_SCHEMA_VERSION are allowed, so start from 0.
+    env.as_contract(&client.address, || {
+        env.storage().instance().remove(&DataKey::SchemaVersion);
+    });
+    client.migrate(&admin, &0, &CURRENT_SCHEMA_VERSION, &0);
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
 }
