@@ -76,15 +76,15 @@ describe("WatcherRegistry bindings", () => {
 
   it("are_watchers_authorized rejects oversized batches instead of truncating", async () => {
     const client = new Client(testnetConfig);
-    // MAX_PAGE_SIZE is 100; a 101-element batch must surface an error rather
+    // MAX_PAGE_SIZE is 25; a 26-element batch must surface an error rather
     // than silently returning a shorter Vec<bool>.
-    const oversized = Array.from({ length: 101 }, () => "G".padEnd(56, "A"));
+    const oversized = Array.from({ length: 26 }, () => "G".padEnd(56, "A"));
     await expect(client.are_watchers_authorized({ watchers: oversized })).rejects.toThrow();
   });
 
   it("are_watchers_authorized accepts a batch at the MAX_PAGE_SIZE boundary", async () => {
     const client = new Client(testnetConfig);
-    const atLimit = Array.from({ length: 100 }, () => "G".padEnd(56, "A"));
+    const atLimit = Array.from({ length: 25 }, () => "G".padEnd(56, "A"));
     // At the boundary the call must not fail validation; it may still fail on
     // the network, but it must not throw the oversized-batch error.
     const result = client.are_watchers_authorized({ watchers: atLimit });

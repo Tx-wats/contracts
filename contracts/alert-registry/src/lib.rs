@@ -103,7 +103,13 @@ pub const INSTANCE_BUMP_THRESHOLD: u32 = 17_280;
 /// the protocol maximum. See `docs/ttl.md`.
 pub const INSTANCE_BUMP_AMOUNT: u32 = 535_680;
 /// Maximum number of IDs scanned by a single paginated query.
-pub const MAX_PAGE_SIZE: u32 = 100;
+///
+/// Lowered from 100 (#733). The active-only readers load two ledger entries
+/// per index slot (the alert and its snooze record), so a full page of 100
+/// needed about 200 entry reads, above Soroban's per-transaction read-entry
+/// limit. 40 slots keep a full page at about 80 reads plus the index and
+/// instance entries. Figures are in `docs/storage.md`.
+pub const MAX_PAGE_SIZE: u32 = 40;
 
 /// Version marker carried by versioned event payloads (#400).
 ///

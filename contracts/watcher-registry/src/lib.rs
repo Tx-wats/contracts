@@ -180,7 +180,13 @@ pub const MIN_WATCHERS: u32 = 1;
 
 /// Maximum number of addresses accepted per call by batch query entry points
 /// such as [`WatcherRegistry::are_watchers_authorized`].
-pub const MAX_PAGE_SIZE: u32 = 100;
+///
+/// Lowered from 100 (#733). `bump_watcher_ttl` touches up to three ledger
+/// entries per watcher (`WatcherInfo`, `WatcherScope`, `WatcherScopeNone`), so
+/// a batch of 100 needed about 300 entries, above Soroban's per-transaction
+/// read-entry limit. 25 watchers keep the worst case at about 75 entries plus
+/// the instance entry. Figures are in `docs/storage.md`.
+pub const MAX_PAGE_SIZE: u32 = 25;
 
 /// Maximum length, in bytes, of a [`WatcherInfo::label`] accepted by
 /// [`WatcherRegistry::set_watcher_info`].
