@@ -779,6 +779,67 @@ fn test_regression_pending_transfer_cleared_on_remove_and_retarget() {
     );
 }
 
+/// Collects `(config_id, caller, previous_new_owner)` from every `alert.xfer_drop`
+/// event emitted so far.
+fn xfer_drop_events(env: &Env) -> soroban_sdk::Vec<(u64, Address, Address)> {
+    let mut out = vec![env];
+    for (_, topics, data) in env.events().all().iter() {
+        if topics.len() == 2
+            && Symbol::from_val(env, &topics.get(0).unwrap()) == symbol_short!("alert")
+            && Symbol::from_val(env, &topics.get(1).unwrap()) == symbol_short!("xfer_drop")
+        {
+            out.push_back(FromVal::from_val(env, &data));
+        }
+    }
+    out
+}
+
+/// Re-proposing a transfer overwrites the previous recipient silently in
+/// storage; the replaced recipient must get an `xfer_drop` event naming them.
+#[test]
+fn test_regression_reproposing_transfer_emits_drop_for_previous_recipient() {
+    let (env, client, owner, _target, id) = transfer_fixture();
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+
+    client.propose_alert_transfer(&owner, &id, &first);
+    assert!(
+        xfer_drop_events(&env).is_empty(),
+        "the first proposal replaces nothing and must not emit xfer_drop"
+    );
+
+    client.propose_alert_transfer(&owner, &id, &second);
+    assert_eq!(
+        xfer_drop_events(&env),
+        vec![&env, (id, owner.clone(), first.clone())],
+        "re-proposing must emit xfer_drop carrying the replaced recipient"
+    );
+    assert_eq!(client.get_pending_alert_transfer(&id).unwrap().new_owner, second);
+}
+
+/// Retargeting drops a pending transfer; the recipient must get an `xfer_drop`
+/// event naming them, and none is emitted when nothing was pending.
+#[test]
+fn test_regression_retarget_emits_drop_for_pending_recipient() {
+    let (env, client, owner, _target, id) = transfer_fixture();
+
+    client.update_target_contract(&owner, &id, &Address::generate(&env));
+    assert!(
+        xfer_drop_events(&env).is_empty(),
+        "retargeting with no pending transfer must not emit xfer_drop"
+    );
+
+    let recipient = Address::generate(&env);
+    client.propose_alert_transfer(&owner, &id, &recipient);
+    client.update_target_contract(&owner, &id, &Address::generate(&env));
+    assert_eq!(
+        xfer_drop_events(&env),
+        vec![&env, (id, owner.clone(), recipient.clone())],
+        "retargeting must emit xfer_drop carrying the dropped recipient"
+    );
+    assert!(client.get_pending_alert_transfer(&id).is_none());
+}
+
 #[test]
 fn test_regression_alert_transfer_rejects_self_and_paused() {
     let (env, client, owner, _target, id) = transfer_fixture();

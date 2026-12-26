@@ -2986,7 +2986,8 @@ impl AlertRegistry {
     /// [`AlertRegistry::accept_alert_transfer`], so nobody can be made the owner
     /// of alerts they did not agree to take (which would otherwise fill their
     /// per-owner quota and pollute their alert list). Proposing again replaces
-    /// any earlier pending transfer. The proposal expires after
+    /// any earlier pending transfer, and the replaced recipient is notified via
+    /// an `xfer_drop` event. The proposal expires after
     /// [`ALERT_TRANSFER_EXPIRY_LEDGERS`] ledgers, and the alert's own entries are
     /// extended to at least that long so the alert cannot expire mid-transfer.
     ///
@@ -3001,6 +3002,9 @@ impl AlertRegistry {
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("xfer_prop"))` with data
     /// `(id: u64, owner: Address, new_owner: Address, expires_at_ledger: u32)`.
+    /// If it replaces a pending transfer, first emits
+    /// `(Symbol("alert"), Symbol("xfer_drop"))` with data
+    /// `(id: u64, owner: Address, previous_new_owner: Address)`.
     pub fn propose_alert_transfer(
         env: Env,
         caller: Address,
@@ -3026,6 +3030,7 @@ impl AlertRegistry {
             .sequence()
             .saturating_add(ALERT_TRANSFER_EXPIRY_LEDGERS);
         let key = DataKey::PendingTransfer(config_id);
+        let superseded = Self::pending_transfer(&env, config_id).ok();
         env.storage().persistent().set(
             &key,
             &PendingAlertTransfer {
@@ -3039,6 +3044,14 @@ impl AlertRegistry {
             ALERT_TRANSFER_EXPIRY_LEDGERS,
         );
 
+        if let Some(previous) = superseded {
+            events::AlertTransferDrop {
+                config_id,
+                caller: caller.clone(),
+                previous_new_owner: previous.new_owner,
+            }
+            .publish(&env);
+        }
         events::AlertTransferPropose {
             config_id,
             caller,
@@ -4384,7 +4397,9 @@ impl AlertRegistry {
     ///
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("retarget"))` with data
-    /// `(id: u64, old_target: Address, new_target: Address)`.
+    /// `(id: u64, old_target: Address, new_target: Address)`. If a transfer
+    /// was pending, it is dropped first and `(Symbol("alert"), Symbol("xfer_drop"))`
+    /// is emitted with data `(id: u64, owner: Address, previous_new_owner: Address)`.
     pub fn update_target_contract(
         env: Env,
         caller: Address,
@@ -4423,7 +4438,15 @@ impl AlertRegistry {
         Self::persist_alert(&env, config_id, &config);
         // A recipient agreed to take the alert as it was; a different target
         // is a different alert, so any pending transfer must be re-proposed.
-        Self::clear_pending_transfer(&env, config_id);
+        if let Ok(dropped) = Self::pending_transfer(&env, config_id) {
+            Self::clear_pending_transfer(&env, config_id);
+            events::AlertTransferDrop {
+                config_id,
+                caller,
+                previous_new_owner: dropped.new_owner,
+            }
+            .publish(&env);
+        }
 
         events::AlertRetarget {
             config_id,
