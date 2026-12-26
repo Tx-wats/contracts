@@ -5363,8 +5363,9 @@ impl AlertRegistry {
     /// Extend the TTL of an alert and of every entry it depends on to `ttl`
     /// ledgers: [`DataKey::Alert`], [`DataKey::AlertActive`], the owner's
     /// [`DataKey::OwnerIndex`] and [`DataKey::OwnerLiveCount`], the
-    /// target's [`DataKey::ContractIndex`], side keys when present, and each
-    /// related [`DataKey::TagIndex`] entry.
+    /// target's [`DataKey::ContractIndex`], side keys when present, a pending
+    /// [`DataKey::PendingTransfer`] capped at its own expiry, and each related
+    /// [`DataKey::TagIndex`] entry.
     ///
     /// The owner counter is only extended when present: it may still sit
     /// under its pre-rename key (migrated lazily by `owner_live_count`) or
@@ -5413,6 +5414,18 @@ impl AlertRegistry {
         ] {
             if storage.has(&side_key) {
                 storage.extend_ttl(&side_key, ttl, ttl);
+            }
+        }
+        // A staged transfer must not outlive its own expiry, so cap its TTL at
+        // the ledgers remaining until `expires_at_ledger`.
+        let pending_key = DataKey::PendingTransfer(config_id);
+        if let Some(pending) = storage.get::<_, PendingAlertTransfer>(&pending_key) {
+            let remaining = pending
+                .expires_at_ledger
+                .saturating_sub(env.ledger().sequence());
+            let capped = ttl.min(remaining);
+            if capped > 0 {
+                storage.extend_ttl(&pending_key, capped, capped);
             }
         }
         // Keep each related TagIndex alive alongside AlertTags so tag search

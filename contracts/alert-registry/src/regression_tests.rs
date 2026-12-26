@@ -1905,6 +1905,43 @@ fn test_regression_alert_outlives_open_transfer_window() {
     assert_eq!(client.get_alert(&new_owner, &id).unwrap().owner, new_owner);
 }
 
+/// Regression test for #719: `bump_alert` renews the pending transfer too, but
+/// never past the proposal's own `expires_at_ledger`.
+#[test]
+fn test_regression_bump_alert_caps_pending_transfer_ttl_at_expiry() {
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let (env, client) = setup();
+    let owner = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let id = register(&env, &client, &owner, "A");
+    client.propose_alert_transfer(&owner, &id, &new_owner);
+    let expires_at_ledger = client
+        .get_pending_alert_transfer(&id)
+        .unwrap()
+        .expires_at_ledger;
+    let pending_ttl = || {
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&crate::DataKey::PendingTransfer(id))
+        })
+    };
+
+    // Day 6: 17,280 ledgers of the window remain. A bump asking for MAX_TTL
+    // must not extend the proposal past its expiry.
+    env.ledger().with_mut(|li| li.sequence_number += 6 * 17_280);
+    let remaining = expires_at_ledger - env.ledger().sequence();
+    client.bump_alert(&id, &crate::MAX_TTL);
+    assert_eq!(pending_ttl(), remaining);
+
+    // The proposal is still acceptable on its last ledger.
+    env.ledger()
+        .with_mut(|li| li.sequence_number = expires_at_ledger);
+    client.accept_alert_transfer(&new_owner, &id);
+    assert_eq!(client.get_alert(&new_owner, &id).unwrap().owner, new_owner);
+}
+
 /// Regression test for #372: owners can renew for a chosen TTL up to MAX_TTL.
 #[test]
 fn test_regression_renew_alert_ttl_for_extends_to_requested_ttl() {
