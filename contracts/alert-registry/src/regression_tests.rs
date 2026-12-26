@@ -232,9 +232,9 @@ fn test_regression_remove_alert_by_admin_missing() {
 }
 
 /// Regression test for historical bug:
-/// `AlertRegistry::update_alert now keeps DataKey::AlertActive in sync when active changes.`
+/// `AlertRegistry::update_alert now keeps the stored `active` flag in sync when active changes.`
 ///
-/// Ensures toggling `active` bool via `update_alert` correctly synchronizes `DataKey::AlertActive`.
+/// Ensures toggling `active` bool via `update_alert` is reflected by `get_alert_active`.
 #[test]
 fn test_regression_update_alert_keeps_alert_active_in_sync() {
     let (env, _admin, client) = setup();
@@ -480,7 +480,7 @@ fn test_migrate_rejects_unregistered_step() {
 }
 
 /// Remaining TTL of each entry an alert depends on, in the order
-/// `Alert`, `AlertActive`, `OwnerIndex`, `OwnerLiveCount`, `ContractIndex`.
+/// `Alert`, `AlertTarget`, `OwnerIndex`, `OwnerLiveCount`, `ContractIndex`.
 fn alert_entry_ttls(
     env: &Env,
     client: &AlertRegistryClient,
@@ -494,7 +494,7 @@ fn alert_entry_ttls(
         let storage = env.storage().persistent();
         [
             storage.get_ttl(&crate::DataKey::Alert(id)),
-            storage.get_ttl(&crate::DataKey::AlertActive(id)),
+            storage.get_ttl(&crate::DataKey::AlertTarget(id)),
             storage.get_ttl(&crate::DataKey::OwnerIndex(owner.clone())),
             storage.get_ttl(&crate::DataKey::OwnerLiveCount(owner.clone())),
             storage.get_ttl(&crate::DataKey::ContractIndex(target.clone())),
@@ -868,7 +868,8 @@ fn test_regression_owner_live_count_survives_keepalive_only_activity() {
 /// flag, so the flag could expire while the alert lived on, making
 /// `get_alert_active` return `None` and `get_active_alert_count` undercount.
 /// Edit the alert repeatedly while advancing the ledger past `DEFAULT_TTL` in
-/// total: the flag must stay live and correct throughout.
+/// total: the alert and its `AlertTarget` entry must stay live and the active
+/// state correct throughout.
 #[test]
 fn test_regression_alert_active_survives_repeated_edits() {
     let (env, _admin, client) = setup();
@@ -883,11 +884,11 @@ fn test_regression_alert_active_survives_repeated_edits() {
     );
 
     let check = |step: &str| {
-        let [_, active_ttl, _, _, _] = alert_entry_ttls(&env, &client, id, &owner, &target);
+        let [_, target_ttl, _, _, _] = alert_entry_ttls(&env, &client, id, &owner, &target);
         assert_eq!(
-            active_ttl,
+            target_ttl,
             crate::DEFAULT_TTL,
-            "AlertActive TTL after {step}"
+            "AlertTarget TTL after {step}"
         );
         assert_eq!(client.get_alert_active(&owner, &id), Some(true), "{step}");
         assert_eq!(client.get_active_alert_count(&owner), 1, "{step}");
@@ -919,7 +920,7 @@ fn test_regression_alert_active_survives_repeated_edits() {
 
 /// Simulate an alert record expiring (as opposed to being removed): the
 /// `Alert(id)` entry disappears while its index entries, live counter and
-/// `AlertActive` flag are left behind. The test host never archives entries on
+/// `AlertTarget` entry are left behind. The test host never archives entries on
 /// its own, so the expiry is applied directly.
 fn expire_alert_record(env: &Env, client: &AlertRegistryClient, id: u64) {
     env.as_contract(&client.address, || {
@@ -2562,6 +2563,55 @@ fn test_regression_touch_alert_extends_tag_index_on_renew_and_bump() {
         .with_mut(|li| li.sequence_number += crate::DEFAULT_TTL + 100);
     assert_eq!(client.get_alert_ids_by_tag(&owner, &prod), vec![&env, id]);
     assert_eq!(client.get_alert_ids_by_tag(&owner, &treasury), vec![&env, id]);
+}
+
+/// Regression test for #741: `touch_alert` must extend every side key
+/// (`AlertTags`, `SnoozeUntil`, `AlertExpiry`, `WebhookProposalLedger`) on
+/// `renew_alert_ttl`, so none of them lags behind the alert it belongs to.
+#[test]
+fn test_regression_touch_alert_extends_every_side_key() {
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Side Keys"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let until = env.ledger().sequence() + 10_000;
+    client.set_alert_tags(&owner, &id, &vec![&env, str(&env, "prod")]);
+    client.snooze_alert(&owner, &id, &until);
+    client.set_alert_expiry(&owner, &id, &Some(until));
+    client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
+
+    let side_key_ttls = || -> [u32; 4] {
+        env.as_contract(&client.address, || {
+            let storage = env.storage().persistent();
+            [
+                storage.get_ttl(&crate::DataKey::AlertTags(id)),
+                storage.get_ttl(&crate::DataKey::SnoozeUntil(id)),
+                storage.get_ttl(&crate::DataKey::AlertExpiry(id)),
+                storage.get_ttl(&crate::DataKey::WebhookProposalLedger(id)),
+            ]
+        })
+    };
+
+    env.ledger().with_mut(|li| li.sequence_number += 5_000);
+    for ttl in side_key_ttls() {
+        assert!(ttl < crate::DEFAULT_TTL, "side key must have aged");
+    }
+
+    client.renew_alert_ttl(&owner, &id);
+    assert_eq!(
+        side_key_ttls(),
+        [crate::DEFAULT_TTL; 4],
+        "every side key must be re-extended to DEFAULT_TTL"
+    );
 }
 
 /// Regression test for #715: accepting an alert transfer must drop any staged

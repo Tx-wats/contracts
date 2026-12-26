@@ -160,8 +160,10 @@ pub enum DataKey {
     /// Stores the last config for a removed alert so incremental sync can
     /// deliver an inactive tombstone.
     RemovedAlert(u64),
-    /// Stores just the `active` bool separately so it can be read without
-    /// deserializing the full [`AlertConfig`].
+    /// Legacy mirror of the `active` bool. No longer written: `active` is read
+    /// from [`AlertConfig`] directly. Entries written before this change are
+    /// ignored by reads and cleared when their alert is removed or pruned, and
+    /// otherwise expire on their own TTL.
     AlertActive(u64),
     /// Stores the list of alert IDs owned by a given address.
     OwnerIndex(Address),
@@ -4154,10 +4156,7 @@ impl AlertRegistry {
         config_id: u64,
     ) -> Result<Option<bool>, ContractError> {
         Self::assert_watcher_if_configured(&env, &querier)?;
-        Ok(env
-            .storage()
-            .persistent()
-            .get(&DataKey::AlertActive(config_id)))
+        Ok(Self::stored_active(&env, config_id))
     }
 
     /// Get comprehensive status of an alert including computed active state and all state fields.
@@ -4672,8 +4671,8 @@ impl AlertRegistry {
     /// counter existed) the value is rebuilt once from the index and then
     /// maintained incrementally. For the live (non-removed) count regardless of
     /// the `active` flag, use [`AlertRegistry::get_non_removed_alert_count`].
-    /// Scans the owner's [`DataKey::OwnerIndex`] and reads the cheap
-    /// [`DataKey::AlertActive`] flag for each entry, so it reflects both
+    /// Scans the owner's [`DataKey::OwnerIndex`] and reads the `active` flag
+    /// of each stored [`AlertConfig`], so it reflects both
     /// removals and deactivations. If you only need the number of live
     /// (non-removed) alerts regardless of the `active` flag, use
     /// [`AlertRegistry::get_non_removed_alert_count`], which is an O(1) lookup.
@@ -5074,7 +5073,7 @@ impl AlertRegistry {
         // than guess. Still O(index) here, but only on the prune path (#385).
         let mut active: u32 = 0;
         for id in kept.iter() {
-            if storage.get::<DataKey, bool>(&DataKey::AlertActive(id)) == Some(true) {
+            if Self::stored_active(env, id) == Some(true) {
                 active += 1;
             }
         }
@@ -5342,26 +5341,33 @@ impl AlertRegistry {
         .publish(env);
     }
 
-    /// Write `config` (and its cheap [`DataKey::AlertActive`] mirror) under
-    /// `config_id`, then refresh every entry the alert depends on via
+    /// Write `config` and its [`DataKey::AlertTarget`] entry under `config_id`,
+    /// then refresh every entry the alert depends on via
     /// [`AlertRegistry::touch_alert`].
     ///
-    /// Every mutator that rewrites an alert goes through here, so the
-    /// config/`AlertActive` pair can never drift apart and no mutator can
-    /// forget one of the TTL extensions.
+    /// Every mutator that rewrites an alert goes through here, so no mutator
+    /// can forget one of the TTL extensions.
     ///
     /// The owner and contract indexes must already contain `config_id`, so
     /// callers that move an alert between indexes update them first.
     fn persist_alert(env: &Env, config_id: u64, config: &AlertConfig) {
         let storage = env.storage().persistent();
         storage.set(&DataKey::Alert(config_id), config);
-        storage.set(&DataKey::AlertActive(config_id), &config.active);
         storage.set(&DataKey::AlertTarget(config_id), &config.target_contract);
         Self::touch_alert(env, config_id, config, DEFAULT_TTL);
     }
 
+    /// Read the `active` flag from the stored [`AlertConfig`]. `None` when the
+    /// alert record is absent (never registered, removed or expired).
+    fn stored_active(env: &Env, config_id: u64) -> Option<bool> {
+        env.storage()
+            .persistent()
+            .get::<DataKey, AlertConfig>(&DataKey::Alert(config_id))
+            .map(|config| config.active)
+    }
+
     /// Extend the TTL of an alert and of every entry it depends on to `ttl`
-    /// ledgers: [`DataKey::Alert`], [`DataKey::AlertActive`], the owner's
+    /// ledgers: [`DataKey::Alert`], the owner's
     /// [`DataKey::OwnerIndex`] and [`DataKey::OwnerLiveCount`], the
     /// target's [`DataKey::ContractIndex`], side keys when present, and each
     /// related [`DataKey::TagIndex`] entry.
@@ -5372,7 +5378,6 @@ impl AlertRegistry {
     fn touch_alert(env: &Env, config_id: u64, config: &AlertConfig, ttl: u32) {
         let storage = env.storage().persistent();
         storage.extend_ttl(&DataKey::Alert(config_id), ttl, ttl);
-        storage.extend_ttl(&DataKey::AlertActive(config_id), ttl, ttl);
         let target_key = DataKey::AlertTarget(config_id);
         if storage.has(&target_key) {
             storage.extend_ttl(&target_key, ttl, ttl);
@@ -5558,10 +5563,9 @@ impl AlertRegistry {
         if let Some(count) = env.storage().persistent().get::<DataKey, u32>(&key) {
             return count;
         }
-        let storage = env.storage().persistent();
         let mut count: u32 = 0;
         for id in Self::owner_index(env, owner).iter() {
-            if storage.get::<DataKey, bool>(&DataKey::AlertActive(id)) == Some(true) {
+            if Self::stored_active(env, id) == Some(true) {
                 count += 1;
             }
         }
@@ -5654,11 +5658,7 @@ impl AlertRegistry {
             if v == id {
                 removed = true;
                 // Check if the alert was active before removing
-                was_active = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, bool>(&DataKey::AlertActive(id))
-                    == Some(true);
+                was_active = Self::stored_active(env, id) == Some(true);
             } else {
                 updated.push_back(v);
             }
@@ -5816,19 +5816,8 @@ impl AlertRegistry {
     /// # Errors
     /// Returns [`ContractError::InvalidRuleDescriptor`] if `rule` is not recognized.
     pub fn validate_rule(env: &Env, rule: &String) -> Result<(), ContractError> {
-        for descriptor in VALID_RULE_DESCRIPTORS {
-            if *rule == String::from_str(env, descriptor) {
-                return Ok(());
-            }
-        }
-        // Parameterized form `rule:<base>:min=<i128>` (#394).
-        let len = rule.len() as usize;
-        if len <= rule_params::MAX_RULE_LEN {
-            let mut buf = [0u8; rule_params::MAX_RULE_LEN];
-            rule.copy_into_slice(&mut buf[..len]);
-            if rule_params::parse_min_param(&buf[..len], &VALID_RULE_DESCRIPTORS).is_some() {
-                return Ok(());
-            }
+        if Self::rule_base_of(env, rule).is_some() {
+            return Ok(());
         }
         Err(ContractError::InvalidRuleDescriptor)
     }
@@ -5880,20 +5869,29 @@ impl AlertRegistry {
     ///
     /// Assumes `rule` has already passed [`AlertRegistry::validate_rule`].
     fn rule_base(env: &Env, rule: &String) -> String {
+        match Self::rule_base_of(env, rule) {
+            Some(base) => String::from_str(env, base),
+            None => rule.clone(),
+        }
+    }
+
+    /// Returns the recognized base descriptor for `rule` (bare or `<base>:min=<amount>`),
+    /// or `None` if `rule` is not recognized. Parses `rule` exactly once.
+    fn rule_base_of(env: &Env, rule: &String) -> Option<&'static str> {
         for descriptor in VALID_RULE_DESCRIPTORS {
             if *rule == String::from_str(env, descriptor) {
-                return String::from_str(env, descriptor);
+                return Some(descriptor);
             }
         }
         let len = rule.len() as usize;
         if len <= rule_params::MAX_RULE_LEN {
             let mut buf = [0u8; rule_params::MAX_RULE_LEN];
             rule.copy_into_slice(&mut buf[..len]);
-            if let Some(base) = rule_params::base_descriptor(&buf[..len], &VALID_RULE_DESCRIPTORS) {
-                return String::from_str(env, base);
+            if let Some((base, _)) = rule_params::parse_rule(&buf[..len], &VALID_RULE_DESCRIPTORS) {
+                return Some(base);
             }
         }
-        rule.clone()
+        None
     }
 }
 
@@ -8546,10 +8544,10 @@ mod tests_legacy {
         let ttl_alert_before = env.as_contract(&contract_id, || {
             env.storage().persistent().get_ttl(&DataKey::Alert(id))
         });
-        let ttl_alert_active_before = env.as_contract(&contract_id, || {
+        let ttl_alert_target_before = env.as_contract(&contract_id, || {
             env.storage()
                 .persistent()
-                .get_ttl(&DataKey::AlertActive(id))
+                .get_ttl(&DataKey::AlertTarget(id))
         });
         let ttl_owner_index_before = env.as_contract(&contract_id, || {
             env.storage()
@@ -8574,10 +8572,10 @@ mod tests_legacy {
         let ttl_alert_after = env.as_contract(&contract_id, || {
             env.storage().persistent().get_ttl(&DataKey::Alert(id))
         });
-        let ttl_alert_active_after = env.as_contract(&contract_id, || {
+        let ttl_alert_target_after = env.as_contract(&contract_id, || {
             env.storage()
                 .persistent()
-                .get_ttl(&DataKey::AlertActive(id))
+                .get_ttl(&DataKey::AlertTarget(id))
         });
         let ttl_owner_index_after = env.as_contract(&contract_id, || {
             env.storage()
@@ -8601,8 +8599,8 @@ mod tests_legacy {
             "Alert TTL must increase after bump"
         );
         assert!(
-            ttl_alert_active_after > ttl_alert_active_before,
-            "AlertActive TTL must increase after bump"
+            ttl_alert_target_after > ttl_alert_target_before,
+            "AlertTarget TTL must increase after bump"
         );
         assert!(
             ttl_owner_index_after > ttl_owner_index_before,

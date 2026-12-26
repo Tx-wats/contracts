@@ -2162,7 +2162,7 @@ fn test_ten_alerts_same_owner_same_contract() {
 }
 
 // deactivate_all_alerts must refresh OwnerIndex/ContractIndex TTLs, not just
-// Alert(id)/AlertActive(id), even though it iterates the owner's entire index.
+// Alert(id), even though it iterates the owner's entire index.
 #[test]
 fn test_deactivate_all_alerts_refreshes_owner_and_contract_index_ttl() {
     use crate::DataKey;
