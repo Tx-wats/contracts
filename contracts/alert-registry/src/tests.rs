@@ -8486,9 +8486,20 @@ fn test_schema_version_set_by_constructor() {
     assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
 }
 
+/// Move the stored schema version back to `version`. A fresh deployment starts
+/// at `CURRENT_SCHEMA_VERSION`, so tests that run the 1 -> 2 step rewind first.
+pub(crate) fn rewind_schema_version(env: &Env, client: &AlertRegistryClient<'_>, version: u32) {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&instance_key::SCHEMAV, &version);
+    });
+}
+
 #[test]
 fn test_migrate_advances_schema_version() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     assert_eq!(client.get_schema_version(), 1);
 
     let _cursor = client.migrate(&admin, &1, &2, &0u64);
@@ -8512,9 +8523,24 @@ fn test_migrate_rejects_schema_mismatch() {
 
 #[test]
 fn test_migrate_rejects_non_increasing_version() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     let result = client.try_migrate(&admin, &1, &1, &0u64);
     assert_eq!(result, Err(Ok(ContractError::InvalidSchemaVersion)));
+}
+
+#[test]
+fn test_migrate_rejects_target_above_current() {
+    let (_env, admin, client) = setup();
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
+    let result = client.try_migrate(
+        &admin,
+        &CURRENT_SCHEMA_VERSION,
+        &(CURRENT_SCHEMA_VERSION + 1),
+        &0u64,
+    );
+    assert_eq!(result, Err(Ok(ContractError::InvalidSchemaVersion)));
+    assert_eq!(client.get_schema_version(), CURRENT_SCHEMA_VERSION);
 }
 
 // ── #584: migrate — resume, overflow, skip-attempt tests ─────────────────────
@@ -8522,7 +8548,8 @@ fn test_migrate_rejects_non_increasing_version() {
 /// Passing cursor = 0 to a fresh migration succeeds.
 #[test]
 fn test_migrate_first_call_requires_zero_cursor() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     // No alerts registered, so the migration completes in a single call.
     let cursor = client.migrate(&admin, &1, &2, &0u64);
     assert_eq!(cursor, 0u64);
@@ -8532,7 +8559,8 @@ fn test_migrate_first_call_requires_zero_cursor() {
 /// A non-zero cursor on the first call is rejected.
 #[test]
 fn test_migrate_rejects_skip_on_first_call() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     let result = client.try_migrate(&admin, &1, &2, &1u64);
     assert_eq!(result, Err(Ok(ContractError::MigrationCursorMismatch)));
     // Schema version must not have changed.
@@ -8559,6 +8587,7 @@ fn test_migrate_resume_enforces_on_chain_cursor() {
         );
     }
 
+    rewind_schema_version(&env, &client, 1);
     // First pass: cursor must start at 0.
     let after_first = client.migrate(&admin, &1, &2, &0u64);
     assert_eq!(after_first, 50u64);
@@ -8586,7 +8615,8 @@ fn test_migrate_resume_enforces_on_chain_cursor() {
 /// near-maximal cursor value.
 #[test]
 fn test_migrate_no_overflow_at_large_cursor() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     // With zero alerts, total == 0, so next_cursor == 0 regardless of the
     // arithmetic path.  The important thing is that the call does not panic
     // when cursor is a large value already equal to total (0 in this case).
@@ -8601,7 +8631,8 @@ fn test_migrate_no_overflow_at_large_cursor() {
 /// migrate must succeed even when the contract is paused.
 #[test]
 fn test_migrate_allowed_while_paused() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    rewind_schema_version(&env, &client, 1);
     client.pause(&admin).unwrap();
     assert!(client.is_paused());
 

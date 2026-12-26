@@ -441,6 +441,7 @@ fn test_migrate_v1_to_v2_rebuilds_legacy_owner_counters() {
         storage.set(&LegacyDataKey::OwnerActiveCount(owner_b.clone()), &3u32);
     });
 
+    crate::tests::rewind_schema_version(&env, &client, 1);
     // First page covers IDs 0..50: owner_a is rebuilt, owner_b is not yet reached.
     assert_eq!(client.migrate(&admin, &1, &2, &0u64), 50u64);
     assert_eq!(client.get_schema_version(), 1);
@@ -473,7 +474,8 @@ fn test_migrate_v1_to_v2_rebuilds_legacy_owner_counters() {
 /// so a version can never be committed without its step.
 #[test]
 fn test_migrate_rejects_unregistered_step() {
-    let (_env, admin, client) = setup();
+    let (env, admin, client) = setup();
+    crate::tests::rewind_schema_version(&env, &client, 1);
     let result = client.try_migrate(&admin, &1, &3, &0u64);
     assert_eq!(result, Err(Ok(ContractError::InvalidSchemaVersion)));
     assert_eq!(client.get_schema_version(), 1);

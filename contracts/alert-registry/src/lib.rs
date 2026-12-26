@@ -311,7 +311,7 @@ pub mod instance_key {
 /// Current storage schema version written by a fresh deployment.
 ///
 /// Bumped only via [`AlertRegistry::migrate`]; see `docs/upgrade-guide.md`.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Maximum number of owner-defined tags stored per alert (#395).
 pub const MAX_TAGS_PER_ALERT: u32 = 8;
@@ -840,7 +840,8 @@ impl AlertRegistry {
     /// Returns [`ContractError::Unauthorized`] if `caller` is not the admin.
     /// Returns [`ContractError::SchemaVersionMismatch`] if `from` does not
     /// match [`AlertRegistry::get_schema_version`].
-    /// Returns [`ContractError::InvalidSchemaVersion`] if `to <= from`.
+    /// Returns [`ContractError::InvalidSchemaVersion`] if `to <= from`, if `to`
+    /// exceeds [`CURRENT_SCHEMA_VERSION`], or if `(from, to)` is not a registered step.
     /// Returns [`ContractError::MigrationCursorMismatch`] if `cursor` does not
     /// match the on-chain cursor stored from the previous call.
     ///
@@ -862,7 +863,7 @@ impl AlertRegistry {
         if current != from {
             return Err(ContractError::SchemaVersionMismatch);
         }
-        if to <= from {
+        if to <= from || to > CURRENT_SCHEMA_VERSION {
             return Err(ContractError::InvalidSchemaVersion);
         }
         let step = Self::migration_step(from, to).ok_or(ContractError::InvalidSchemaVersion)?;
