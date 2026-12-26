@@ -1238,7 +1238,11 @@ impl AlertRegistry {
     /// - `bump_alert`, `renew_alert_ttl` and `renew_alert_ttl_for`, so alerts
     ///   stay live through a long pause. They change only storage TTLs, never
     ///   alert content, and without them every unbumped alert would archive
-    ///   after [`DEFAULT_TTL`] (~24 hours).
+    ///   after [`DEFAULT_TTL`] (~24 hours);
+    /// - admin cleanup: `remove_alert_by_admin`, `deactivate_alert_by_admin` and
+    ///   `recount_owner_counters`, so an admin can moderate and repair alerts
+    ///   during the incident that caused the pause. They are admin-only; owners
+    ///   stay frozen.
     ///
     /// Either the **admin** or the configured **guardian** (see
     /// [`AlertRegistry::set_guardian`]) may call `pause`. Only the admin may
@@ -2829,6 +2833,9 @@ impl AlertRegistry {
     ///
     /// `reason` must be in `1..=MAX_ADMIN_REASON_CODE` (#738).
     ///
+    /// Allowed while paused, like the other admin moderation entrypoints, so an
+    /// incident can be cleaned up during the pause.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
     /// # Errors
@@ -2847,7 +2854,6 @@ impl AlertRegistry {
     ) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
-        Self::assert_not_paused(&env)?;
         Self::assert_valid_admin_reason(reason)?;
 
         let config: AlertConfig = env
@@ -2880,13 +2886,14 @@ impl AlertRegistry {
     /// `reason` must be in `1..=MAX_ADMIN_REASON_CODE` and is stored with the
     /// suspension, so it is returned as [`AlertStatus::suspension_reason`] (#738).
     ///
+    /// Allowed while paused, so an incident can be contained during the pause.
+    ///
     /// # Auth
     /// Requires a valid Stellar auth signature from `admin`.
     /// # Errors
     /// Returns [`ContractError::AlertNotFound`] if `config_id` does not identify an existing alert.
     /// Returns [`ContractError::NotInitialized`] if the contract has not been initialized.
     /// Returns [`ContractError::Unauthorized`] if the caller is not authorized for this operation.
-    /// Returns [`ContractError::Paused`] while the contract is paused.
     /// Returns [`ContractError::InvalidAdminReason`] if `reason` is out of range.
     /// # Events
     /// Emits `(Symbol("alert"), Symbol("admin_off"))` with data `(id: u64, admin: Address, reason: u32)`
@@ -2899,7 +2906,6 @@ impl AlertRegistry {
     ) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
-        Self::assert_not_paused(&env)?;
         Self::assert_valid_admin_reason(reason)?;
 
         let mut config = Self::load_alert(&env, config_id)?;
@@ -4763,6 +4769,8 @@ impl AlertRegistry {
     #[must_use]
     /// Admin repair entrypoint: rescans `owner`'s registered alerts, recalculates
     /// the accurate active alert count, and resets `DataKey::OwnerActiveCount`.
+    ///
+    /// Allowed while paused, like the other admin moderation entrypoints.
     pub fn recount_owner_counters(
         env: Env,
         admin: Address,
