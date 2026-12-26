@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — alert-registry stops writing the duplicate `AlertActive` entry (#740)
+
+- `AlertRegistry` reads each alert's `active` flag from its `AlertConfig` instead
+  of the separate `DataKey::AlertActive(id)` mirror, so every alert write no
+  longer stores or extends that entry. `DataKey::AlertTarget(id)` is kept: it is
+  still the only record of an expired alert's target, which owner-side pruning
+  needs to repair `ContractIndex`.
+- Entries written before this change are ignored by reads and cleared on
+  remove or prune; otherwise they expire on their own TTL. No migration is run.
+
 ### Removed — dead `watcher-gating` Cargo feature (alert-registry)
 
 - `alert-registry`'s `watcher-gating` feature (and the optional `watcher-registry`

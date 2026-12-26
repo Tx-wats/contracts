@@ -37,7 +37,7 @@ fn rules(env: &Env) -> soroban_sdk::Vec<String> {
     vec![env, String::from_str(env, "rule:transfer")]
 }
 
-/// `DataKey::Alert`, `DataKey::AlertActive`, `DataKey::AlertTarget`,
+/// `DataKey::Alert`, `DataKey::AlertTarget`,
 /// `DataKey::OwnerIndex`, `DataKey::OwnerLiveCount`, `DataKey::OwnerActiveCount`,
 /// `DataKey::ContractIndex`, `DataKey::ContractLiveCount`, `DataKey::NextId`.
 #[test]

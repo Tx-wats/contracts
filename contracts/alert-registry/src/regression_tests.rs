@@ -232,9 +232,9 @@ fn test_regression_remove_alert_by_admin_missing() {
 }
 
 /// Regression test for historical bug:
-/// `AlertRegistry::update_alert now keeps DataKey::AlertActive in sync when active changes.`
+/// `AlertRegistry::update_alert now keeps the stored `active` flag in sync when active changes.`
 ///
-/// Ensures toggling `active` bool via `update_alert` correctly synchronizes `DataKey::AlertActive`.
+/// Ensures toggling `active` bool via `update_alert` is reflected by `get_alert_active`.
 #[test]
 fn test_regression_update_alert_keeps_alert_active_in_sync() {
     let (env, _admin, client) = setup();
@@ -480,7 +480,7 @@ fn test_migrate_rejects_unregistered_step() {
 }
 
 /// Remaining TTL of each entry an alert depends on, in the order
-/// `Alert`, `AlertActive`, `OwnerIndex`, `OwnerLiveCount`, `ContractIndex`.
+/// `Alert`, `AlertTarget`, `OwnerIndex`, `OwnerLiveCount`, `ContractIndex`.
 fn alert_entry_ttls(
     env: &Env,
     client: &AlertRegistryClient,
@@ -494,7 +494,7 @@ fn alert_entry_ttls(
         let storage = env.storage().persistent();
         [
             storage.get_ttl(&crate::DataKey::Alert(id)),
-            storage.get_ttl(&crate::DataKey::AlertActive(id)),
+            storage.get_ttl(&crate::DataKey::AlertTarget(id)),
             storage.get_ttl(&crate::DataKey::OwnerIndex(owner.clone())),
             storage.get_ttl(&crate::DataKey::OwnerLiveCount(owner.clone())),
             storage.get_ttl(&crate::DataKey::ContractIndex(target.clone())),
@@ -868,7 +868,8 @@ fn test_regression_owner_live_count_survives_keepalive_only_activity() {
 /// flag, so the flag could expire while the alert lived on, making
 /// `get_alert_active` return `None` and `get_active_alert_count` undercount.
 /// Edit the alert repeatedly while advancing the ledger past `DEFAULT_TTL` in
-/// total: the flag must stay live and correct throughout.
+/// total: the alert and its `AlertTarget` entry must stay live and the active
+/// state correct throughout.
 #[test]
 fn test_regression_alert_active_survives_repeated_edits() {
     let (env, _admin, client) = setup();
@@ -883,11 +884,11 @@ fn test_regression_alert_active_survives_repeated_edits() {
     );
 
     let check = |step: &str| {
-        let [_, active_ttl, _, _, _] = alert_entry_ttls(&env, &client, id, &owner, &target);
+        let [_, target_ttl, _, _, _] = alert_entry_ttls(&env, &client, id, &owner, &target);
         assert_eq!(
-            active_ttl,
+            target_ttl,
             crate::DEFAULT_TTL,
-            "AlertActive TTL after {step}"
+            "AlertTarget TTL after {step}"
         );
         assert_eq!(client.get_alert_active(&owner, &id), Some(true), "{step}");
         assert_eq!(client.get_active_alert_count(&owner), 1, "{step}");
@@ -919,7 +920,7 @@ fn test_regression_alert_active_survives_repeated_edits() {
 
 /// Simulate an alert record expiring (as opposed to being removed): the
 /// `Alert(id)` entry disappears while its index entries, live counter and
-/// `AlertActive` flag are left behind. The test host never archives entries on
+/// `AlertTarget` entry are left behind. The test host never archives entries on
 /// its own, so the expiry is applied directly.
 fn expire_alert_record(env: &Env, client: &AlertRegistryClient, id: u64) {
     env.as_contract(&client.address, || {

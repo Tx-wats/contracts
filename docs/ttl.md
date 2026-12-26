@@ -16,7 +16,6 @@ env.storage().persistent().extend_ttl(&key, DEFAULT_TTL, DEFAULT_TTL);
 
 This applies to:
 - `DataKey::Alert(id)` — individual alert configs
-- `DataKey::AlertActive(id)` — per-alert active flag
 - `DataKey::AlertExpiry(id)` — per-alert expiry timestamp
 - `DataKey::AlertTags(id)` — per-alert tag list
 - `DataKey::SnoozeUntil(id)` — per-alert snooze deadline
