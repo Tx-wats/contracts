@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — per-transaction read caps (#733)
+
+- **`alert-registry` `MAX_PAGE_SIZE` lowered from 100 to 40.** The active-only
+  readers load two ledger entries per index slot, so a full 100-ID page exceeded
+  Soroban's per-transaction read-entry limit.
+- **`watcher-registry` `MAX_PAGE_SIZE` lowered from 100 to 25.** `bump_watcher_ttl`
+  touches up to three entries per watcher, so a full 100-address batch exceeded
+  the same limit. This also changes the `are_watchers_authorized`,
+  `bump_watcher_ttl` and `migrate` batch sizes.
+- Figures and derivation are in [docs/storage.md](docs/storage.md#per-transaction-footprint).
+
 ### Removed — dead `watcher-gating` Cargo feature (alert-registry)
 
 - `alert-registry`'s `watcher-gating` feature (and the optional `watcher-registry`

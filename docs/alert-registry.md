@@ -920,7 +920,7 @@ cannot match. A tombstone has `removed == true` (and `active == false`) and
 identifies an alert that must be purged from the watcher's local state. An
 entry with `active == false` and `removed == false` is a paused alert: keep it
 and mark it inactive. Always branch on `removed`, never on `active` alone.
-All paginated alert queries cap `limit` at `MAX_PAGE_SIZE` (100 IDs), so
+All paginated alert queries cap `limit` at `MAX_PAGE_SIZE` (40 IDs), so
 passing a larger value is safe and does not create an unbounded RPC simulation.
 
 **Returns:** `Vec<(u64, AlertConfig)>` — live alerts matching `updated_at >= since`.
@@ -1383,7 +1383,7 @@ Intended as a page of **active** alerts for `target_contract`, with the same par
 
 ### `get_alerts_by_owner_for_contract`
 
-Returns a page of the alerts `owner` has that watch `target_contract`. It walks the `[offset, offset + limit)` window of the owner's index and keeps only the entries whose target matches. `offset` and `limit` count owner-index slots, not matches, so the page can be shorter than `limit` (or empty) before the end of the index. Advance `offset` by `limit` until a page comes back shorter than `limit`. `limit` is clamped to `MAX_PAGE_SIZE` (100).
+Returns a page of the alerts `owner` has that watch `target_contract`. It walks the `[offset, offset + limit)` window of the owner's index and keeps only the entries whose target matches. `offset` and `limit` count owner-index slots, not matches, so the page can be shorter than `limit` (or empty) before the end of the index. Advance `offset` by `limit` until a page comes back shorter than `limit`. `limit` is clamped to `MAX_PAGE_SIZE` (40).
 
 If a `WatcherRegistry` is configured, `querier` must be a registered watcher.
 

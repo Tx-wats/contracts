@@ -206,7 +206,7 @@ cmd_sync() {
 
 # Bump the WatcherInfo/WatcherScope TTL for every address in
 # --watchers-file (one per line, # comments allowed), chunking into groups
-# of 100 (WatcherRegistry::MAX_PAGE_SIZE) since bump_watcher_ttl rejects an
+# of 25 (WatcherRegistry::MAX_PAGE_SIZE) since bump_watcher_ttl rejects an
 # oversized batch outright rather than truncating it.
 cmd_watchers() {
   local watchers_file="" watcher failures=0
@@ -242,7 +242,7 @@ cmd_watchers() {
       continue
     fi
     chunk+=("$watcher")
-    if [[ ${#chunk[@]} -ge 100 ]]; then
+    if [[ ${#chunk[@]} -ge 25 ]]; then
       flush_chunk
     fi
   done < "$watchers_file"

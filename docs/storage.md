@@ -140,3 +140,22 @@ Most WatcherRegistry keys live in **instance storage**, so they share the single
 | AlertRegistry | Instance | `NEXT_ID`, `LIVE`, `ADMIN`, `PAUSED`, `LIMIT`, `CLIMIT`, `GLIMIT`, `WATCHREG`, `Guardian`, `GUARDIAN`, `SCHEMAV` | Contract (extended on every instance write and by `bump_instance_ttl`, to 535,680 ledgers) |
 | WatcherRegistry | Instance | `Admins`, `Watchers`, `PendingAdminTransfer`, `TimelockDelay`, `PendingAction`, `Paused`, `W_CNT` | Contract (`bump_instance_ttl`, extends to 535,680 ledgers) |
 | WatcherRegistry | Persistent | `WatcherInfo`, `WatcherScope` | Contract (`extend_ttl` to `DEFAULT_TTL` = 17,280 ledgers on write by `set_watcher_info` / `set_watcher_scope`) |
+
+---
+
+## Per-transaction footprint
+
+Each page or batch entrypoint has to fit in one transaction's read-entry footprint. Soroban counts every ledger entry the call touches, and the instance entry counts as one. The caps below (#733) are set so the worst case stays within the 100-entry read limit with headroom for the watcher-gating cross-contract call.
+
+Entry counts are derived from the code, not measured. Each row is the worst case for a call at the cap, excluding the instance entry and the index entry, which add one each.
+
+| Entrypoint | Cap | Entries per item | Worst case at cap | Limit |
+|---|---|---|---|---|
+| `AlertRegistry::get_active_contract_alerts_paginated` / `get_active_contract_alerts_paged` | `MAX_PAGE_SIZE` = 40 | 2 (`Alert`, `SnoozeUntil`) | 80 | 100 reads |
+| `AlertRegistry::get_contract_alerts_paginated` / `get_alerts_by_owner_paginated` / `get_alert_ids_by_tag_paginated` | `MAX_PAGE_SIZE` = 40 | 1 (`Alert`) | 40 | 100 reads |
+| `AlertRegistry::get_alerts_by_ids` | `MAX_PAGE_SIZE` = 40 | 1 | 40 | 100 reads |
+| `WatcherRegistry::are_watchers_authorized` | `MAX_PAGE_SIZE` = 25 | 0 (reads the `Watchers` list in instance storage) | 0 extra | 100 reads |
+| `WatcherRegistry::bump_watcher_ttl` | `MAX_PAGE_SIZE` = 25 | up to 3 (`WatcherInfo`, `WatcherScope`, `WatcherScopeNone`) | 75 | 100 reads |
+| `WatcherRegistry::migrate` (per step) | `MAX_PAGE_SIZE` = 25 | 0 (no per-watcher rewrite in the current layout) | 0 extra | 100 reads |
+
+Byte sizes and CPU/memory cost were **not measured** for this table. To record them, run `cargo test cost_baseline_ -- --nocapture` and the `resource_limit_tests` in `contracts/alert-registry`, then add the measured read entries and read bytes per call here.

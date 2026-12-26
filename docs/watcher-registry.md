@@ -981,7 +981,7 @@ Batch form of `is_watcher_authorized`. Returns one `bool` per input address, in 
 
 | Name | Type | Description |
 |---|---|---|
-| `watchers` | `Vec<Address>` | Addresses to check. Only the first `MAX_PAGE_SIZE` (100) are checked. Entries beyond that are dropped from the result, not reported `false`. |
+| `watchers` | `Vec<Address>` | Addresses to check. Only the first `MAX_PAGE_SIZE` (25) are checked. Entries beyond that are dropped from the result, not reported `false`. |
 
 **Returns:** `Vec<bool>`, with one entry per checked address.
 

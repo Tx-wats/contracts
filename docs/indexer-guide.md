@@ -139,7 +139,7 @@ cursor is older than the tombstone window.
   in a separate store and swap it in when the scan finishes.
 - A full scan is `ceil(get_alert_count() / limit)` calls. Paging stops at
   `get_alert_count()`. Short or empty pages do not mean the scan is done.
-- `limit` is capped at `MAX_PAGE_SIZE` (100) by the contract. Passing a larger
+- `limit` is capped at `MAX_PAGE_SIZE` (40) by the contract. Passing a larger
   value is safe but wasted.
 
 ---
@@ -183,7 +183,7 @@ interface SyncStore {
   reset(): Promise<void>;               // drop all local state
 }
 
-const PAGE = 100; // MAX_PAGE_SIZE on-chain
+const PAGE = 40; // MAX_PAGE_SIZE on-chain
 
 export async function syncOnce(rpc: RegistryClient, store: SyncStore) {
   // 1. Pin the snapshot BEFORE the first page. Anything updated after this
