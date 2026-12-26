@@ -2564,6 +2564,55 @@ fn test_regression_touch_alert_extends_tag_index_on_renew_and_bump() {
     assert_eq!(client.get_alert_ids_by_tag(&owner, &treasury), vec![&env, id]);
 }
 
+/// Regression test for #741: `touch_alert` must extend every side key
+/// (`AlertTags`, `SnoozeUntil`, `AlertExpiry`, `WebhookProposalLedger`) on
+/// `renew_alert_ttl`, so none of them lags behind the alert it belongs to.
+#[test]
+fn test_regression_touch_alert_extends_every_side_key() {
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let (env, _admin, client) = setup();
+    let owner = Address::generate(&env);
+    let target = Address::generate(&env);
+    let id = client.register_alert(
+        &owner,
+        &target,
+        &str(&env, "Side Keys"),
+        &hash64(&env),
+        &vec![&env, str(&env, "rule:transfer")],
+    );
+
+    let until = env.ledger().sequence() + 10_000;
+    client.set_alert_tags(&owner, &id, &vec![&env, str(&env, "prod")]);
+    client.snooze_alert(&owner, &id, &until);
+    client.set_alert_expiry(&owner, &id, &Some(until));
+    client.propose_webhook(&owner, &id, &hash64c(&env, 'b'));
+
+    let side_key_ttls = || -> [u32; 4] {
+        env.as_contract(&client.address, || {
+            let storage = env.storage().persistent();
+            [
+                storage.get_ttl(&crate::DataKey::AlertTags(id)),
+                storage.get_ttl(&crate::DataKey::SnoozeUntil(id)),
+                storage.get_ttl(&crate::DataKey::AlertExpiry(id)),
+                storage.get_ttl(&crate::DataKey::WebhookProposalLedger(id)),
+            ]
+        })
+    };
+
+    env.ledger().with_mut(|li| li.sequence_number += 5_000);
+    for ttl in side_key_ttls() {
+        assert!(ttl < crate::DEFAULT_TTL, "side key must have aged");
+    }
+
+    client.renew_alert_ttl(&owner, &id);
+    assert_eq!(
+        side_key_ttls(),
+        [crate::DEFAULT_TTL; 4],
+        "every side key must be re-extended to DEFAULT_TTL"
+    );
+}
+
 /// Regression test for #715: accepting an alert transfer must drop any staged
 /// webhook hash and `WebhookProposalLedger`, report `pending_webhook_cleared`
 /// in the `alert.transfer` event, and reject a subsequent `confirm_webhook`.
